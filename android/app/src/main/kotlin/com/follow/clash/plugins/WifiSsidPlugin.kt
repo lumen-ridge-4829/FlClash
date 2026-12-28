@@ -4,18 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.net.wifi.WifiInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import com.follow.clash.WifiSsidMonitor
 import com.follow.clash.common.Components
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
@@ -25,24 +20,17 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import io.flutter.plugin.common.PluginRegistry.RequestPermissionsResultListener
-import java.util.concurrent.ConcurrentHashMap
 
 class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private lateinit var channel: MethodChannel
     private var context: Context? = null
     private var activity: Activity? = null
-    private var wifiManager: WifiManager? = null
-    private var connectivityManager: ConnectivityManager? = null
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingPermissionResult: Result? = null
     private var rationaleBeforeRequest: Map<String, Boolean> = emptyMap()
-    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
-    private val wifiInfoByNetwork = ConcurrentHashMap<Network, WifiInfo>()
     private val pendingSsidResults = mutableListOf<Result>()
-    @Volatile
-    private var hasPendingSsid = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var ssidTimeout: Runnable? = null
+    private var detached = false
 
     private val permissionResultListener = RequestPermissionsResultListener { requestCode, _, _ ->
         if (requestCode != REQUEST_CODE_LOCATION && requestCode != REQUEST_CODE_BACKGROUND_LOCATION) {
@@ -91,28 +79,20 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        detached = false
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         channel.setMethodCallHandler(this)
-        wifiManager = binding.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        connectivityManager = binding.applicationContext.getSystemService(
-            Context.CONNECTIVITY_SERVICE,
-        ) as? ConnectivityManager
-        if (hasForegroundLocation(binding.applicationContext)) {
-            registerWifiNetworkCallback()
-        }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        detached = true
         completePendingSsidResults(
             errorMessage = "Plugin detached before SSID lookup completed",
         )
         channel.setMethodCallHandler(null)
-        unregisterWifiNetworkCallback()
         detachFromActivity(cancelPermissionRequest = true)
         context = null
-        wifiManager = null
-        connectivityManager = null
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
@@ -278,131 +258,32 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     private fun getSsid(result: Result) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val ctx = context ?: run {
-                result.error(ERROR_UNAVAILABLE, "Context not available", null)
-                return
-            }
-            if (!hasForegroundLocation(ctx)) {
-                result.success(null)
-                return
-            }
-            if (connectivityManager == null) {
-                result.error(ERROR_UNAVAILABLE, "ConnectivityManager not available", null)
-                return
-            }
-            val ssid = currentSsid()
-            if (ssid != null) {
-                result.success(ssid)
-                return
-            }
-            pendingSsidResults.add(result)
-            hasPendingSsid = true
-            if (!registerWifiNetworkCallback()) {
-                completePendingSsidResults(ssid = null)
-                return
-            }
-            scheduleSsidTimeout()
+        if (context == null) {
+            result.error(ERROR_UNAVAILABLE, "Context not available", null)
             return
         }
-
-        val wm = wifiManager ?: run {
-            result.error(ERROR_UNAVAILABLE, "WifiManager not available", null)
-            return
-        }
-        @Suppress("DEPRECATION")
-        result.success(normalizeSsid(wm.connectionInfo?.ssid))
-    }
-
-    private fun currentSsid(): String? {
-        val activeNetwork = connectivityManager?.activeNetwork
-        val info = activeNetwork?.let(wifiInfoByNetwork::get)
-            ?: wifiInfoByNetwork.values.firstOrNull()
-        return normalizeSsid(info?.ssid)
-    }
-
-    private fun normalizeSsid(ssid: String?): String? {
-        val normalized = ssid?.removeSurrounding("\"")
-        return normalized?.takeIf {
-            it.isNotEmpty() && it != WifiManager.UNKNOWN_SSID && it != "0x"
+        val shouldStart = pendingSsidResults.isEmpty()
+        pendingSsidResults.add(result)
+        if (!shouldStart) return
+        WifiSsidMonitor.lookupSsid(SSID_TIMEOUT_MILLIS) { ssid ->
+            mainHandler.post {
+                if (!detached) {
+                    completePendingSsidResults(ssid = ssid)
+                }
+            }
         }
     }
 
     private fun refreshWifiNetworkCallback() {
-        unregisterWifiNetworkCallback()
-        registerWifiNetworkCallback()
-    }
-
-    private fun registerWifiNetworkCallback(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            return false
-        }
-        val ctx = context ?: return false
-        if (!hasForegroundLocation(ctx)) {
-            unregisterWifiNetworkCallback()
-            return false
-        }
-        if (wifiNetworkCallback != null) {
-            return true
-        }
-        val cm = connectivityManager ?: return false
-        val callback = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
-            override fun onCapabilitiesChanged(
-                network: Network,
-                capabilities: NetworkCapabilities,
-            ) {
-                val wifiInfo = capabilities.transportInfo as? WifiInfo
-                if (wifiInfo == null) {
-                    wifiInfoByNetwork.remove(network)
-                } else {
-                    wifiInfoByNetwork[network] = wifiInfo
-                }
-                if (!hasPendingSsid) {
-                    return
-                }
-                currentSsid()?.let { ssid ->
-                    mainHandler.post {
-                        completePendingSsidResults(ssid = ssid)
-                    }
-                }
-            }
-
-            override fun onLost(network: Network) {
-                wifiInfoByNetwork.remove(network)
-            }
-        }
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        return runCatching { cm.registerNetworkCallback(request, callback) }
-            .onSuccess { wifiNetworkCallback = callback }
-            .isSuccess
-    }
-
-    private fun scheduleSsidTimeout() {
-        if (ssidTimeout != null) {
-            return
-        }
-        val timeout = Runnable {
-            ssidTimeout = null
-            completePendingSsidResults(ssid = currentSsid())
-        }
-        ssidTimeout = timeout
-        mainHandler.postDelayed(timeout, SSID_TIMEOUT_MILLIS)
+        WifiSsidMonitor.refreshCallback()
     }
 
     private fun completePendingSsidResults(
         ssid: String? = null,
         errorMessage: String? = null,
     ) {
-        val timeout = ssidTimeout
-        ssidTimeout = null
-        if (timeout != null) {
-            mainHandler.removeCallbacks(timeout)
-        }
         val results = pendingSsidResults.toList()
         pendingSsidResults.clear()
-        hasPendingSsid = false
         results.forEach { result ->
             if (errorMessage == null) {
                 result.success(ssid)
@@ -410,17 +291,6 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.error(ERROR_UNAVAILABLE, errorMessage, null)
             }
         }
-    }
-
-    private fun unregisterWifiNetworkCallback() {
-        val callback = wifiNetworkCallback
-        wifiNetworkCallback = null
-        if (callback != null) {
-            connectivityManager?.let { manager ->
-                runCatching { manager.unregisterNetworkCallback(callback) }
-            }
-        }
-        wifiInfoByNetwork.clear()
     }
 
     private fun detachFromActivity(cancelPermissionRequest: Boolean) {

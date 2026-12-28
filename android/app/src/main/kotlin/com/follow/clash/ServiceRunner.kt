@@ -15,6 +15,14 @@ internal enum class ServiceMode {
     }
 }
 
+internal interface StandbyBinding {
+    suspend fun startStandby()
+
+    fun stopStandby()
+
+    fun unbind()
+}
+
 internal interface ServiceSystem {
     /** [onLost] may come on any thread, even before this returns. */
     suspend fun bind(mode: ServiceMode, onLost: (String) -> Unit): ServiceBinding
@@ -24,6 +32,10 @@ internal interface ServiceSystem {
     fun startListener(): Result<Unit>
 
     fun stopListener()
+
+    suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding? = null
+
+    fun stopStandbyService() = Unit
 }
 
 internal interface ServiceBinding {
@@ -53,9 +65,40 @@ internal class ServiceRunner(
 
     @Volatile
     private var bound: Bound? = null
+    @Volatile
+    private var standby: StandbyBinding? = null
     private var serial = 0L
 
     val bindingIdentity: Any? get() = bound
+
+    suspend fun startStandby() {
+        if (standby != null) return
+        val binding = runCatching {
+            system.bindStandby { standby = null }
+        }.onFailure { error ->
+            log("Unable to bind standby service: $error")
+        }.getOrNull() ?: return
+        standby = binding
+        runCatching {
+            binding.startStandby()
+        }.onFailure { error ->
+            log("Unable to start standby service: $error")
+            if (standby === binding) {
+                standby = null
+            }
+            binding.unbind()
+        }
+    }
+
+    fun stopStandby() {
+        val current = standby
+        standby = null
+        current?.let { binding ->
+            runCatching(binding::stopStandby)
+            binding.unbind()
+        }
+        system.stopStandbyService()
+    }
 
     suspend fun retire() {
         if (bound?.lost == true) release() else stop()

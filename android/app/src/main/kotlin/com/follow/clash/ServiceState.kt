@@ -15,6 +15,8 @@ object ServiceState {
     internal val machine = ServiceStateMachine(AndroidServiceStateHost)
 
     init {
+        WifiSsidMonitor.setListener(machine::onSsidChanged)
+        AndroidServiceStateHost.scope.launch { machine.hydrateStoredPolicy() }
         AndroidServiceStateHost.scope.launch { machine.observeTunFaults(Core::watchTunFault) }
     }
 

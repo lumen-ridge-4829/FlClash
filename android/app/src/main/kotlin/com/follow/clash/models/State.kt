@@ -15,6 +15,8 @@ data class SharedState(
     /** Where the controller listens, empty when it is closed. */
     val externalController: String = "",
     val externalControllerCors: Boolean = false,
+    val excludeSSIDs: List<String> = emptyList(),
+    val suspendedText: String = "Suspended...",
 )
 
 /**

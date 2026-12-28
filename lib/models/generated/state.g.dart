@@ -19,6 +19,12 @@ _SharedState _$SharedStateFromJson(Map<String, dynamic> json) => _SharedState(
   mitm: json['mitm'] as bool? ?? false,
   externalController: json['externalController'] as String? ?? '',
   externalControllerCors: json['externalControllerCors'] as bool? ?? false,
+  excludeSSIDs:
+      (json['excludeSSIDs'] as List<dynamic>?)
+          ?.map((e) => e as String)
+          .toList() ??
+      const [],
+  suspendedText: json['suspendedText'] as String? ?? 'Suspended...',
 );
 
 Map<String, dynamic> _$SharedStateToJson(_SharedState instance) =>
@@ -33,4 +39,6 @@ Map<String, dynamic> _$SharedStateToJson(_SharedState instance) =>
       'mitm': instance.mitm,
       'externalController': instance.externalController,
       'externalControllerCors': instance.externalControllerCors,
+      'excludeSSIDs': instance.excludeSSIDs,
+      'suspendedText': instance.suspendedText,
     };

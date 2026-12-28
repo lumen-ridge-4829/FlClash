@@ -2,6 +2,7 @@ package com.follow.clash.models
 
 import com.follow.clash.common.AccessControlMode
 import com.follow.clash.PlatformSecrets
+import com.follow.clash.excludeSSIDsFrom
 import com.follow.clash.platformSecretsFrom
 import com.follow.clash.replayOf
 import com.follow.clash.storedStateFrom
@@ -214,5 +215,32 @@ class SharedStateTest {
 
         assertEquals(PlatformSecrets(secret = "s", hostCredential = "u:p"), secrets)
         assertEquals(PlatformSecrets(secret = "", hostCredential = ""), platformSecretsFrom("{", null))
+    }
+
+    @Test
+    fun `excludeSSIDs and suspendedText round-trip and fall back to config`() {
+        val state = gson.fromJson(
+            """{"excludeSSIDs":["Office","Home"],"suspendedText":"Paused"}""",
+            SharedState::class.java,
+        )
+        assertEquals(listOf("Office", "Home"), state.excludeSSIDs)
+        assertEquals("Paused", state.suspendedText)
+
+        assertEquals(
+            listOf("Cafe"),
+            excludeSSIDsFrom("""{"excludeSSIDs":["Cafe"]}"""),
+        )
+        val fallback = storedStateFrom(
+            """{"currentProfileName":"Work"}""",
+            """{"excludeSSIDs":["Office"]}""",
+        ).shared
+        assertEquals(listOf("Office"), fallback.excludeSSIDs)
+        assertEquals("Suspended...", fallback.suspendedText)
+
+        val explicit = storedStateFrom(
+            """{"currentProfileName":"Work","excludeSSIDs":[]}""",
+            """{"excludeSSIDs":["Office"]}""",
+        ).shared
+        assertEquals(emptyList<String>(), explicit.excludeSSIDs)
     }
 }

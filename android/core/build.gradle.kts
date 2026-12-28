@@ -158,14 +158,47 @@ abstract class CargoBuild : DefaultTask() {
         abis.get().forEach { (triple, abi, clangPrefix) ->
             val underscored = triple.replace('-', '_')
             val dist = temporaryDir.resolve("dist/$abi")
-            val clang = bin.resolve("$clangPrefix$api-clang").path
+            val onWindows = System.getProperty("os.name").startsWith("Windows")
+            val exeSuffix = if (onWindows) ".exe" else ""
+            val safeAbi = abi.replace('-', '_')
+            val clang = if (onWindows) {
+                windowsClangShim(
+                    bin.resolve("clang.exe"),
+                    "$clangPrefix$api",
+                    temporaryDir.resolve("ndk_${safeAbi}_clang.exe"),
+                )
+            } else {
+                bin.resolve("$clangPrefix$api-clang").path
+            }
+            val clangxx = if (onWindows) {
+                windowsClangShim(
+                    bin.resolve("clang++.exe"),
+                    "$clangPrefix$api",
+                    temporaryDir.resolve("ndk_${safeAbi}_clang++.exe"),
+                )
+            } else {
+                bin.resolve("$clangPrefix$api-clang++").path
+            }
+            val llvmAr = bin.resolve("llvm-ar$exeSuffix").path
+            val ninjaOnPath =
+                onWindows && System.getenv("CMAKE_GENERATOR").isNullOrEmpty() &&
+                    System.getenv("PATH").orEmpty().split(File.pathSeparator)
+                        .any { it.isNotEmpty() && File(it, "ninja.exe").canExecute() }
             // boring-sys assembles its own Android CMake arguments, which recent CMake rejects at link time,
             // and it honours a toolchain file instead.
             val toolchain = temporaryDir.resolve("$abi.toolchain.cmake")
+            val dollar = '$'
             toolchain.writeText(
                 """
                 set(ANDROID_ABI "$abi")
                 set(ANDROID_PLATFORM "android-$api")
+                foreach(_var CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_ASM_FLAGS)
+                  if(DEFINED ${dollar}{_var})
+                    string(REPLACE "--target=$triple " "--target=$clangPrefix$api " _fixed "${dollar}{${dollar}{_var}}")
+                    string(REGEX REPLACE "--target=$triple${dollar}" "--target=$clangPrefix$api" _fixed "${dollar}{_fixed}")
+                    set(${dollar}{_var} "${dollar}{_fixed}" CACHE STRING "" FORCE)
+                  endif()
+                endforeach()
                 include("${ndk.resolve("build/cmake/android.toolchain.cmake").path.replace('\\', '/')}")
                 """.trimIndent(),
             )
@@ -175,14 +208,17 @@ abstract class CargoBuild : DefaultTask() {
                 environment("ANDROID_NDK_HOME", ndk.path)
                 environment("ANDROID_NDK_ROOT", ndk.path)
                 environment("CC_$underscored", clang)
-                environment("CXX_$underscored", "$clang++")
-                environment("AR_$underscored", bin.resolve("llvm-ar").path)
+                environment("CXX_$underscored", clangxx)
+                environment("AR_$underscored", llvmAr)
                 environment("CARGO_TARGET_${underscored.uppercase()}_LINKER", clang)
                 environment("CMAKE_TOOLCHAIN_FILE_$underscored", toolchain.path)
+                if (ninjaOnPath) {
+                    environment("CMAKE_GENERATOR", "Ninja")
+                }
                 // bindgen runs the host's libclang, which does not know the NDK sysroot.
                 environment(
                     "BINDGEN_EXTRA_CLANG_ARGS_$underscored",
-                    "--sysroot=${host.resolve("sysroot").path} --target=$clangPrefix$api",
+                    "--sysroot=${host.resolve("sysroot").path.replace('\\', '/')} --target=$clangPrefix$api",
                 )
                 // The APK ships no libc++_shared.so for boring-sys to load.
                 environment("BORING_BSSL_RUST_CPPLIB", "c++_static")
@@ -219,6 +255,58 @@ abstract class CargoBuild : DefaultTask() {
         val out = outputDirectory.get().asFile
         fileSystemOperations.delete { delete(out) }
         built.forEach { (abi, files) -> files.forEach { it.copyTo(out.resolve("$abi/${it.name}"), overwrite = true) } }
+    }
+
+    private fun windowsClangShim(tool: File, target: String, shim: File): String {
+        val source = File("${shim.path}.rs")
+        val code = """
+            use std::ffi::OsString;
+            use std::process::{Command, exit};
+            fn main() {
+                let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+                let mut cmd = Command::new(r"${tool.path}");
+                if raw.first().and_then(|a| a.to_str()) == Some("-cc1") {
+                    cmd.args(raw);
+                } else {
+                    let mut has_target = false;
+                    let mut forwarded = Vec::with_capacity(raw.len() + 1);
+                    for arg in raw {
+                        if let Some(s) = arg.to_str() {
+                            if s.starts_with("--target=") {
+                                has_target = true;
+                                let val = &s["--target=".len()..];
+                                if val.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+                                    forwarded.push(arg);
+                                } else {
+                                    forwarded.push(OsString::from("--target=$target"));
+                                }
+                                continue;
+                            }
+                        }
+                        forwarded.push(arg);
+                    }
+                    if !has_target {
+                        cmd.arg("--target=$target");
+                    }
+                    cmd.args(forwarded);
+                }
+                match cmd.status() {
+                    Ok(s) => exit(s.code().unwrap_or(1)),
+                    Err(e) => { eprintln!("{e}"); exit(1); }
+                }
+            }
+        """.trimIndent()
+        if (!shim.isFile || !source.isFile || source.readText() != code) {
+            source.parentFile.mkdirs()
+            source.writeText(code)
+            val cargo = File(cargoExecutable.get())
+            val rustcBin = cargo.resolveSibling(cargo.name.replace("cargo", "rustc")).path
+            execOperations.exec {
+                workingDir(temporaryDir)
+                commandLine(rustcBin, "--crate-name", "clang_shim", "-O", source.path, "-o", shim.path)
+            }
+        }
+        return shim.path
     }
 
     private fun rustc(vararg args: String): String {

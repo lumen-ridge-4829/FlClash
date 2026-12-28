@@ -31,6 +31,8 @@ internal interface ServiceStateHost {
 
     fun updateMitm(enabled: Boolean)
 
+    fun updateExcludeSsids(ssids: List<String>) = Unit
+
     fun loadStoredState(): StoredState
 
     fun isVpnPermissionGranted(): Boolean
@@ -129,6 +131,9 @@ internal object AndroidServiceStateHost : ServiceStateHost {
         ServiceConfig.updateNotificationParams(params)
 
     override fun updateMitm(enabled: Boolean) = ServiceConfig.updateMitm(enabled)
+
+    override fun updateExcludeSsids(ssids: List<String>) =
+        WifiSsidMonitor.setPolicyEnabled(ssids.isNotEmpty())
 
     override fun loadStoredState(): StoredState = GlobalState.application.storedState
 

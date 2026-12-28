@@ -210,11 +210,46 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
     var beforeCommit: (() -> Unit)? = null
     var beforeStopServices: (() -> Unit)? = null
     var beforeStopListener: (() -> Unit)? = null
+    var standbyBinds = 0
+    var standbyStarts = 0
+    var standbyStops = 0
+    var standbyUnbinds = 0
+    var standbyActive = false
+    val events = mutableListOf<String>()
     private val bindings = mutableListOf<FakeBinding>()
 
     override suspend fun bind(mode: ServiceMode, onLost: (String) -> Unit): ServiceBinding {
         binds++
+        events += "bind"
         return FakeBinding(onLost).also { bindings += it }
+    }
+
+    override suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding {
+        standbyBinds++
+        events += "standby_bind"
+        return object : StandbyBinding {
+            override suspend fun startStandby() {
+                standbyStarts++
+                standbyActive = true
+                events += "standby_start"
+            }
+
+            override fun stopStandby() {
+                standbyStops++
+                standbyActive = false
+                events += "standby_stop"
+            }
+
+            override fun unbind() {
+                standbyUnbinds++
+                events += "standby_unbind"
+            }
+        }
+    }
+
+    override fun stopStandbyService() {
+        standbyActive = false
+        events += "standby_stop_service"
     }
 
     fun lose(binding: Int = bindings.lastIndex) = bindings[binding].lose()
@@ -224,11 +259,13 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
 
     override fun stopServices() {
         stopServicesCalls++
+        events += "stop_services"
         beforeStopServices?.invoke()
     }
 
     override fun startListener(): Result<Unit> {
         listenerStarts++
+        events += "listener_start"
         beforeCommit?.invoke()
         return Result.success(Unit)
     }
@@ -236,6 +273,7 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
     override fun stopListener() {
         beforeStopListener?.invoke()
         listenerStops++
+        events += "listener_stop"
     }
 
     private inner class FakeBinding(private val onLost: (String) -> Unit) : ServiceBinding {
@@ -3635,6 +3673,127 @@ class ServiceStateMachineTest {
             assertEquals(0, host.system.binds)
             assertNull(result)
             host.assertDown()
+        }
+    }
+
+    @Test
+    fun `engine detach while paused preserves paused intent and standby service`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val wire = wire(host)
+        wire.command("claim", 1).await()
+        wire.command("start", 1, options = vpnOptions()).await()
+        host.system.events.clear()
+        assertEquals(0L, wire.command("pause", 2, 1).await())
+        testScheduler.runCurrent()
+        assertTrue(host.system.standbyActive)
+        assertTrue(host.system.events.indexOf("standby_start") < host.system.events.indexOf("stop_services"))
+        assertTrue(host.machine.changes.value!!.paused)
+        assertTrue(host.machine.changes.value!!.wanted)
+        assertEquals(TileState.ACTIVE, host.machine.tileState.value)
+
+        host.channel!!.detach()
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        assertTrue(host.machine.changes.value!!.wanted)
+        assertTrue(host.system.standbyActive)
+        assertEquals(TileState.ACTIVE, host.machine.tileState.value)
+    }
+
+    @Test
+    fun `reopening flutter via restore while paused adopts paused state without starting vpn`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val first = wire(host)
+        val state = configuredState().copy(excludeSSIDs = listOf("Office"))
+        host.machine.sync(state)
+        first.command("claim", 1).await()
+        first.command("start", 1, options = vpnOptions()).await()
+        host.machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        assertTrue(host.system.standbyActive)
+        host.channel!!.detach()
+        testScheduler.runCurrent()
+
+        val second = wire(host)
+        assertEquals(0L, second.command("restore", 1).await())
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        assertEquals(1, host.machine.changes.value!!.owner)
+        second.command("start", 1, options = vpnOptions()).await()
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        assertEquals(1, host.startCalls)
+        assertTrue(host.system.standbyActive)
+    }
+
+    @Test
+    fun `headless ssid entering and leaving excluded list switches standby and vpn cleanly`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val wire = wire(host)
+        val state = configuredState().copy(excludeSSIDs = listOf("Office"))
+        host.machine.sync(state)
+        wire.command("claim", 1).await()
+        wire.command("start", 1, options = vpnOptions()).await()
+        host.channel!!.detach()
+        testScheduler.runCurrent()
+        host.system.events.clear()
+
+        host.machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        assertTrue(host.system.standbyActive)
+        assertNull(host.runtime)
+        assertTrue(host.system.events.indexOf("standby_start") < host.system.events.indexOf("stop_services"))
+
+        host.system.events.clear()
+        host.machine.onSsidChanged("Coffee")
+        testScheduler.runCurrent()
+        assertEquals(RunState.STARTED, host.machine.runState.value)
+        assertFalse(host.machine.changes.value!!.paused)
+        assertFalse(host.system.standbyActive)
+        assertEquals(0, host.setupCalls)
+        assertTrue(host.system.events.indexOf("listener_start") < host.system.events.indexOf("standby_stop"))
+    }
+
+    @Test
+    fun `headless start while on excluded ssid enters standby and sets up core on resume`() = runTest {
+        val host = FakeHost(backgroundScope)
+        host.storedSharedState = configuredState().copy(excludeSSIDs = listOf("Office"))
+        host.machine.onSsidChanged("Office")
+        host.machine.handleStartAction().await()
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        assertTrue(host.system.standbyActive)
+        assertEquals(0, host.startCalls)
+        assertEquals(0, host.setupCalls)
+
+        host.machine.onSsidChanged(null)
+        testScheduler.runCurrent()
+        assertEquals(1, host.setupCalls)
+        assertEquals(1, host.startCalls)
+        assertEquals(RunState.STARTED, host.machine.runState.value)
+        assertFalse(host.system.standbyActive)
+    }
+
+    @Test
+    fun `stop and toggle while paused tear down standby and transition to stopped`() = runTest {
+        for (toggle in listOf(false, true)) {
+            val host = FakeHost(backgroundScope)
+            val wire = wire(host)
+            wire.command("claim", 1).await()
+            wire.command("start", 1, options = vpnOptions()).await()
+            assertEquals(0L, wire.command("pause", 2, 1).await())
+            testScheduler.runCurrent()
+            assertTrue(host.system.standbyActive)
+
+            if (toggle) host.machine.handleToggleAction().await()
+            else host.machine.handleStopAction().await()
+            testScheduler.runCurrent()
+            assertEquals(RunState.STOPPED, host.machine.runState.value)
+            assertFalse(host.machine.changes.value!!.paused)
+            assertFalse(host.machine.changes.value!!.wanted)
+            assertFalse(host.system.standbyActive)
+            assertEquals(TileState.INACTIVE, host.machine.tileState.value)
         }
     }
 }

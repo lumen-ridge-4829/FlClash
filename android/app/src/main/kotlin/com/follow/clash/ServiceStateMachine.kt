@@ -104,6 +104,13 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     @Volatile
     private var sharedState = SharedState()
 
+    private var ssidKnown = false
+
+    private var currentSsid: String? = null
+
+    @Volatile
+    private var coreReady = false
+
     private var pendingConsent: VpnConsentRequest? = null
 
     @Volatile
@@ -119,6 +126,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     private sealed interface Delivery {
         data object Offered : Delivery
         data object Preparing : Delivery
+        data object Paused : Delivery
         class Submitted(val work: Job) : Delivery
     }
 
@@ -189,14 +197,34 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
 
     fun handleBootCompleted() = systemAction(true, ::boot)
 
+    private fun isSsidExcluded(
+        ssid: String? = currentSsid,
+        state: SharedState = sharedState,
+    ): Boolean = ssid != null && state.excludeSSIDs.contains(ssid)
+
+    private fun launchTracked(block: suspend () -> Unit): Job {
+        outstanding++
+        return host.scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block()
+            } finally {
+                synchronized(runLock) {
+                    outstanding--
+                    publish()
+                }
+            }
+        }
+    }
+
     private fun systemAction(running: Boolean?, open: OpenRun = ::ordinary): Deferred<Unit> {
         var wake: ServiceChannel? = null
         var native: Deferred<Unit>? = null
         lateinit var stopping: Deferred<Boolean>
         val request = change {
             val channel = host.channel()?.takeUnless { it.detached }
-            val start = running ?: !isRunRequested
             val prior = currentCommand()
+            val isPaused = !isRunRequested && prior?.delivery is Delivery.Paused
+            val start = running ?: !(isRunRequested || isPaused)
             if (start) {
                 if (open == ::boot && (isRunRequested || prior != null)) return CompletableDeferred(Unit)
                 if (isRunRequested && prior?.open != ::boot) return CompletableDeferred(Unit)
@@ -233,7 +261,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         val cmd = command?.takeIf { it.channel === channel } ?: return null
         if (offer == null) cmd.channel = null
         else if (cmd.request !== offer || cmd.delivery != Delivery.Offered) return null
-        if (!isCurrent(cmd.request) || cmd.delivery is Delivery.Submitted) {
+        if (!isCurrent(cmd.request) || cmd.delivery is Delivery.Submitted || cmd.delivery is Delivery.Paused) {
             publish()
             return null
         }
@@ -321,9 +349,17 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     private fun claimRestore(channel: ServiceChannel, revision: Int, autoRun: Boolean): Long? {
         var time = 0L
         change {
+            val prior = currentCommand()
+            if (prior?.delivery is Delivery.Paused) {
+                if (!ssidKnown || isSsidExcluded()) {
+                    command = Command(channel, revision, prior.request, prior.open, Delivery.Paused)
+                    return@change prior.request
+                }
+                return@change issue(channel, revision, true, prior.open)
+            }
             val live = liveRuntime()
             if (isRunRequested && live?.satisfiedBy !== arbiter.current() ||
-                !isRunRequested && (!autoRun || currentCommand() != null)
+                !isRunRequested && (!autoRun || prior != null)
             ) return null
             time = live?.startedAtMillis ?: 0L
             issue(channel, revision, true, ::ordinary)
@@ -343,7 +379,21 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         true
     }
 
-    fun pause(channel: ServiceChannel, revision: Int, expected: Int?) = reissue(channel, revision, expected, false)
+    fun pause(channel: ServiceChannel, revision: Int, expected: Int?): Boolean {
+        var work: Job? = null
+        change {
+            val previous = currentCommand()
+            if (!previous.accepts(channel, expected)) return false
+            coreReady = true
+            val open = requireNotNull(previous).open
+            replace(false).also { req ->
+                command = Command(channel, revision, req, open, Delivery.Paused)
+                work = launchTracked { enterStandbyAndStopActive(req, previous) }
+            }
+        }
+        work?.start()
+        return true
+    }
 
     fun resume(channel: ServiceChannel, revision: Int, expected: Int?) = reissue(channel, revision, expected, true)
 
@@ -387,31 +437,195 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         revision: Int,
         deliver: Boolean,
     ): Deferred<Unit> {
-        return synchronized(runLock) {
+        var standbyWork: Job? = null
+        val result: Deferred<Unit> = synchronized(runLock) {
             val cmd = currentCommand()
-            if (cmd?.channel !== channel || cmd.revision != revision ||
-                cmd.delivery != Delivery.Preparing || !cmd.request.running
-            ) {
+            val eligible = cmd?.channel === channel && cmd.revision == revision && when (cmd.delivery) {
+                Delivery.Preparing -> cmd.request.running
+                Delivery.Paused -> deliver
+                else -> false
+            }
+            if (!eligible || cmd == null) {
                 return CompletableDeferred(Unit)
             }
-            val request = cmd.request
+            if (deliver) {
+                coreReady = true
+                if (isSsidExcluded()) {
+                    val req = if (cmd.request.running) replace(false) else cmd.request
+                    val paused = Command(channel, revision, req, cmd.open, Delivery.Paused, cmd.control)
+                    command = paused
+                    publish()
+                    val job = launchTracked { enterStandbyAndStopActive(req, cmd) }
+                    standbyWork = job
+                    val done = CompletableDeferred<Unit>()
+                    job.invokeOnCompletion { done.complete(Unit) }
+                    return@synchronized done
+                }
+            }
+            val request = if (cmd.delivery is Delivery.Paused) replace(true) else cmd.request
             val open = cmd.open
             val options = if (deliver) sharedState.vpnOptions else null
-            cmd.submit {
+            val activeCmd = if (request !== cmd.request) {
+                Command(channel, revision, request, open, Delivery.Preparing, cmd.control).also { command = it }
+            } else cmd
+            activeCmd.submit {
                 if (transitionLock.withLock { adopt(request, options) }) return@submit
                 if (options == null) abandon(request)
                 else start(request, options, StartKind.START, open)
-            }
-        }.also { it.start() }
+            }.also { standbyWork = it }
+        }
+        standbyWork?.start()
+        return result
     }
 
     private fun liveRuntime() = runtime?.takeIf { it.satisfiedBy != null && runner.holds(it.run) }
 
+    fun hydrateStoredPolicy() {
+        val stored = runCatching { host.loadStoredState().shared }.getOrNull() ?: return
+        val ssids = synchronized(sharedStateLock) {
+            if (synced != null) return
+            if (sharedState.excludeSSIDs.isEmpty() && stored.excludeSSIDs.isNotEmpty()) {
+                sharedState = sharedState.copy(
+                    excludeSSIDs = stored.excludeSSIDs,
+                    suspendedText = stored.suspendedText,
+                )
+                publishSharedState()
+            }
+            sharedState.excludeSSIDs
+        }
+        host.updateExcludeSsids(ssids)
+    }
 
-    fun applySharedState(state: SharedState) = synchronized(sharedStateLock) {
-        synced = state
-        sharedState = state
-        publishSharedState()
+    fun onSsidChanged(ssid: String?) {
+        val work = synchronized(runLock) {
+            if (ssidKnown && currentSsid == ssid) return
+            ssidKnown = true
+            currentSsid = ssid
+            planOnDemandLocked()
+        }
+        work?.start()
+    }
+
+    private fun planOnDemandLocked(): Job? {
+        val active = currentCommand()
+        val live = liveRuntime()
+        if (isSsidExcluded()) {
+            if (active?.delivery is Delivery.Paused || (!isRunRequested && live == null)) {
+                return null
+            }
+            if (active != null && active.channel != null && active.delivery !is Delivery.Submitted && live == null) {
+                return null
+            }
+            val req = replace(false)
+            command = Command(
+                active?.channel,
+                active?.revision,
+                req,
+                active?.open ?: ::ordinary,
+                Delivery.Paused,
+                active?.control,
+            )
+            publish()
+            return launchTracked { enterStandbyAndStopActive(req, active) }
+        }
+        val paused = active?.takeIf { it.delivery is Delivery.Paused } ?: return null
+        val req = replace(true)
+        val cmd = Command(
+            paused.channel,
+            paused.revision,
+            req,
+            paused.open,
+            Delivery.Preparing,
+            paused.control,
+        )
+        command = cmd
+        publish()
+        return cmd.submit { resumeNatively(req, paused.open) }
+    }
+
+    private suspend fun enterStandbyAndStopActive(pauseRequest: RunRequest, prior: Command?) {
+        val dropStandby = transitionLock.withLock {
+            if (!isCurrent(pauseRequest)) {
+                return@withLock synchronized(runLock) {
+                    !isRunRequested && currentCommand()?.delivery !is Delivery.Paused
+                }
+            }
+            runner.startStandby()
+            if (runtime != null || runner.bindingIdentity != null) {
+                stopLocked()
+            } else if (prior != null && prior.request.running && prior.delivery !is Delivery.Submitted) {
+                stopService()
+            }
+            publish()
+            synchronized(runLock) {
+                !isRunRequested && currentCommand()?.delivery !is Delivery.Paused
+            }
+        }
+        if (dropStandby) {
+            transitionLock.withLock {
+                if (synchronized(runLock) { !isRunRequested && currentCommand()?.delivery !is Delivery.Paused }) {
+                    runner.stopStandby()
+                }
+            }
+        }
+    }
+
+    private suspend fun resumeNatively(request: RunRequest, open: OpenRun) {
+        if (!isCurrent(request)) return abandon(request)
+        val needSetup = !coreReady
+        val state = if (needSetup || sharedState.vpnOptions == null) {
+            try {
+                host.loadStoredState().let { stored ->
+                    stored.copy(shared = restoreSharedState(stored.shared))
+                }
+            } catch (error: Exception) {
+                host.log("Unable to restore service state: $error")
+                return abandon(request)
+            }
+        } else null
+        val pauseWork = synchronized(runLock) {
+            if (!isCurrent(request)) return@synchronized null
+            if (!isSsidExcluded(currentSsid, state?.shared ?: sharedState)) return@synchronized null
+            val active = currentCommand()
+            val req = replace(false)
+            command = Command(
+                active?.channel,
+                active?.revision,
+                req,
+                open,
+                Delivery.Paused,
+                active?.control,
+            )
+            publish()
+            launchTracked { enterStandbyAndStopActive(req, active) }
+        }
+        if (pauseWork != null) {
+            pauseWork.start()
+            return
+        }
+        val options = (state?.shared ?: sharedState).vpnOptions
+        if (options == null) {
+            host.showToast(MISSING_CONFIG_MESSAGE)
+            abandon(request)
+            return
+        }
+        start(request, options, StartKind.START, open, state.takeIf { needSetup })
+    }
+
+    fun applySharedState(state: SharedState) {
+        val work = synchronized(sharedStateLock) {
+            val excludeChanged = sharedState.excludeSSIDs != state.excludeSSIDs
+            synced = state
+            sharedState = state
+            publishSharedState()
+            if (excludeChanged) {
+                synchronized(runLock) { if (ssidKnown) planOnDemandLocked() else null }
+            } else {
+                null
+            }
+        }
+        host.updateExcludeSsids(state.excludeSSIDs)
+        work?.start()
     }
 
     // The preferences are saved a second after a sync, so a sync wins over them.
@@ -453,6 +667,18 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         if (options == null) {
             host.showToast(MISSING_CONFIG_MESSAGE)
             abandon(request)
+            return
+        }
+        val pauseWork = synchronized(runLock) {
+            if (!isCurrent(request) || !isSsidExcluded(currentSsid, state.shared)) return@synchronized null
+            val active = currentCommand()
+            val req = replace(false)
+            command = Command(null, null, req, open, Delivery.Paused)
+            publish()
+            launchTracked { enterStandbyAndStopActive(req, active) }
+        }
+        if (pauseWork != null) {
+            pauseWork.start()
             return
         }
         start(request, options, StartKind.START, open, state)
@@ -502,7 +728,10 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
             initParams(host.homeDirPath, host.sdkInt),
             Gson().toJson(replayOf(state, host.platformSecrets())),
         ).fold(
-            onSuccess = { true },
+            onSuccess = {
+                coreReady = true
+                true
+            },
             onFailure = { error ->
                 host.log("Unable to set up core: $error")
                 if ((error as? CoreCallException)?.nothingSaved == true) {
@@ -560,7 +789,11 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         val started = runner.start(options, admitted = { isCurrent(request) }) { run ->
             commit(ServiceRuntime(run, options, startedAt, request))
         }
-        if (!started) dropRuntime()
+        if (started) {
+            runner.stopStandby()
+        } else {
+            dropRuntime()
+        }
         return started
     }
 
@@ -591,6 +824,12 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
             stopLocked()
         } else if (unbound && synchronized(runLock) { currentCommand()?.delivery !is Delivery.Submitted }) {
             stopService()
+        }
+        val keepStandby = synchronized(runLock) {
+            isRunRequested || currentCommand()?.delivery is Delivery.Paused
+        }
+        if (!keepStandby) {
+            runner.stopStandby()
         }
     }
 
@@ -665,7 +904,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
             else -> RunState.STOPPING
         }
         val active = currentCommand()
-        val paused = !current.running && active != null
+        val paused = !current.running && active?.delivery is Delivery.Paused
         val owner = active?.takeIf { it.delivery != Delivery.Offered && it.channel != null }?.control
         val idle = state == RunState.STOPPED && runtime == null && transition == null &&
             runner.bindingIdentity == null && outstanding == 0
@@ -679,7 +918,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         mutableRunState.value = state
         mutableTileState.value = when {
             transition != null -> TileState.UNAVAILABLE
-            runtime == null -> TileState.INACTIVE
+            runtime == null -> if (paused) TileState.ACTIVE else TileState.INACTIVE
             current.running -> TileState.ACTIVE
             else -> TileState.UNAVAILABLE
         }
@@ -763,6 +1002,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
             stopText = state.stopText,
             onlyStatisticsProxy = state.onlyStatisticsProxy,
             showStopAction = state.showStopAction,
+            suspendedText = state.suspendedText,
         )
     }
 }

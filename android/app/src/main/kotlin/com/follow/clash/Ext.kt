@@ -30,14 +30,24 @@ private val Application.flutterPreferences
 
 val Application.storedState: StoredState
     get() = try {
-        storedStateFrom(flutterPreferences.getString("flutter.sharedState", null))
+        storedStateFrom(
+            flutterPreferences.getString("flutter.sharedState", null),
+            flutterPreferences.getString("flutter.config", null),
+        )
     } catch (_: Exception) {
         StoredState()
     }
 
-internal fun storedStateFrom(stored: String?): StoredState {
+internal fun excludeSSIDsFrom(config: String?): List<String> = runCatching {
+    JsonParser.parseString(config).asJsonObject
+        .getAsJsonArray("excludeSSIDs")
+        ?.mapNotNull { element -> element.takeIf { it.isJsonPrimitive }?.asString }
+        .orEmpty()
+}.getOrDefault(emptyList())
+
+internal fun storedStateFrom(stored: String?, config: String? = null): StoredState {
     val state = stored?.let(JsonParser::parseString)?.takeIf { it.isJsonObject }?.asJsonObject
-        ?: return StoredState()
+        ?: return StoredState(SharedState(excludeSSIDs = excludeSSIDsFrom(config)))
     val vpn = state.get("vpnOptions")?.takeIf { it.isJsonObject }?.asJsonObject
     if (vpn != null && !vpn.has("routes")) {
         val legacy = vpn.getAsJsonArray("routeAddress")?.takeIf { it.size() > 0 }
@@ -49,6 +59,12 @@ internal fun storedStateFrom(stored: String?): StoredState {
         host.get("externalController")?.takeIf { it.isJsonPrimitive }?.let { state.add("externalController", it) }
         host.get("externalControllerCors")?.takeIf { it.isJsonObject }?.asJsonObject?.get("allowPrivateNetwork")
             ?.takeIf { it.isJsonPrimitive }?.let { state.add("externalControllerCors", it) }
+    }
+    if (!state.has("excludeSSIDs")) {
+        val ssids = excludeSSIDsFrom(config)
+        if (ssids.isNotEmpty()) {
+            state.add("excludeSSIDs", JsonArray().apply { ssids.forEach(::add) })
+        }
     }
     val legacySetup = old?.let {
         JsonObject().apply {

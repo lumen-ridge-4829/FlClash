@@ -180,6 +180,8 @@ abstract class SharedState with _$SharedState {
     /// Where the controller listens, empty when it is closed, for Android's replay.
     @Default('') String externalController,
     @Default(false) bool externalControllerCors,
+    @Default([]) List<String> excludeSSIDs,
+    @Default('Suspended...') String suspendedText,
   }) = _SharedState;
 
   factory SharedState.fromJson(Map<String, Object?> json) =>
