@@ -47,7 +47,7 @@ class _HeldTimer implements Timer {
 class _Adapter implements HttpClientAdapter {
   _Adapter({required this.succeed});
 
-  final bool succeed;
+  bool succeed;
   int requests = 0;
 
   @override
@@ -173,6 +173,24 @@ void main() {
     );
     expect(adapter.requests, sent);
     expect(cooldowns.single.isActive, isTrue);
+  });
+
+  test('a manual refresh retries immediately during cooldown', () async {
+    final adapter = _Adapter(succeed: false);
+    final container = build(adapter);
+    final (_, cooldowns) = listenHolding(container, _isCooldown);
+    await expectLater(
+      container.read(provider.future),
+      throwsA(isA<IpQualityLookupException>()),
+    );
+    expect(cooldowns.single.isActive, isTrue);
+    expect(adapter.requests, 6);
+
+    adapter.succeed = true;
+    container.invalidate(provider);
+    expect((await container.read(provider.future)).type, IpType.residential);
+    expect(cooldowns.single.isActive, isFalse);
+    expect(adapter.requests, 9);
   });
 
   test('asks again once the cooldown has passed', () async {

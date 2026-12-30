@@ -100,6 +100,52 @@ IpQuality? _merge(String ip, List<_Answer> answers) {
   );
 }
 
+final _activeRequests = Expando<Set<CancelToken>>();
+
+Set<CancelToken> _forwardCancellation(CancelToken parent) {
+  final active = <CancelToken>{};
+  // A shared token's future cannot drop listeners or their registration zone.
+  Zone.root.run(() {
+    unawaited(
+      parent.whenCancel.then((error) {
+        for (final request in active) {
+          request.cancel(error.error);
+        }
+      }),
+    );
+  });
+  return active;
+}
+
+Future<Response<String>> _fetch(
+  Dio dio,
+  String url,
+  CancelToken parent,
+  Duration timeout,
+) async {
+  if (parent.cancelError case final error?) throw error;
+  final active = _activeRequests[parent] ??= _forwardCancellation(parent);
+  final token = CancelToken();
+  active.add(token);
+  try {
+    return await dio
+        .get<String>(
+          url,
+          cancelToken: token,
+          options: Options(
+            responseType: ResponseType.plain,
+            validateStatus: (_) => true,
+          ),
+        )
+        .timeout(timeout);
+  } on TimeoutException {
+    token.cancel();
+    rethrow;
+  } finally {
+    active.remove(token);
+  }
+}
+
 Future<_Answer> _query(
   Dio dio,
   IpQualitySource source,
@@ -107,16 +153,7 @@ Future<_Answer> _query(
   CancelToken cancelToken,
   Duration timeout,
 ) async {
-  final response = await dio
-      .get<String>(
-        _urlOf(source, ip),
-        cancelToken: cancelToken,
-        options: Options(
-          responseType: ResponseType.plain,
-          validateStatus: (_) => true,
-        ),
-      )
-      .timeout(timeout);
+  final response = await _fetch(dio, _urlOf(source, ip), cancelToken, timeout);
   if (response.statusCode == HttpStatus.tooManyRequests) {
     throw const _SourceFailure(IpQualitySourceStatus.rateLimited);
   }

@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:fl_clash/common/ip_quality.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -87,6 +89,75 @@ class _Adapter implements HttpClientAdapter {
       timeout: timeout,
     ),
   );
+}
+
+class _CountingToken extends CancelToken {
+  int listeners = 0;
+
+  @override
+  Future<DioException> get whenCancel {
+    listeners++;
+    return super.whenCancel;
+  }
+}
+
+class _Loopback extends HttpOverrides {
+  _Loopback(this.expected);
+
+  final int expected;
+  final replies = <String, Object>{};
+  final accepted = Completer<void>();
+  final drained = Completer<void>();
+  final sockets = <Socket>{};
+  final dio = Dio();
+  int stalled = 0;
+
+  Future<void> start() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      dio.close(force: true);
+      for (final socket in sockets.toList()) {
+        socket.destroy();
+      }
+      await server.close(force: true);
+    });
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () =>
+          createHttpClient(null)..findProxy = (_) => 'DIRECT',
+    );
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          options.path = 'http://127.0.0.1:${server.port}/${options.uri.host}';
+          handler.next(options);
+        },
+      ),
+    );
+    server.listen((request) async {
+      final host = request.uri.pathSegments.single;
+      if (replies[host] case final body?) {
+        if (host == 'ident.me') await drained.future;
+        request.response.write(jsonEncode(body));
+        await request.response.close();
+        return;
+      }
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      sockets.add(socket);
+      if (++stalled == expected) accepted.complete();
+      void done() {
+        sockets.remove(socket);
+        socket.destroy();
+        if (stalled == expected && sockets.isEmpty) drained.complete();
+      }
+
+      socket.listen(
+        (_) {},
+        onDone: done,
+        onError: (_) => done(),
+        cancelOnError: true,
+      );
+    });
+  }
 }
 
 void main() {
@@ -326,6 +397,94 @@ void main() {
     });
 
     expect((await lookup.result).type, IpType.residential);
+  });
+
+  group('stalled connections', () {
+    const timeout = Duration(milliseconds: 500);
+    const limit = Duration(seconds: 2);
+
+    test('merges both replies and aborts only the stalled source', () async {
+      final server = _Loopback(1);
+      server.replies['iplocate.io'] = samples[IpQualitySource.ipLocate]!.$1;
+      server.replies['api.ipquery.io'] = samples[IpQualitySource.ipQuery]!.$1;
+      await server.start();
+      final token = CancelToken();
+      final quality = await lookupIpQuality(
+        server.dio,
+        _ip,
+        cancelToken: token,
+        timeout: timeout,
+      );
+
+      expect(quality.type, IpType.hosting);
+      expect(quality.reports.map((r) => r.source), [
+        IpQualitySource.ipLocate,
+        IpQualitySource.ipQuery,
+      ]);
+      expect(quality.organization, 'Example Leasing');
+      expect(token.isCancelled, isFalse);
+      await server.drained.future.timeout(limit);
+    });
+
+    test('closes all six requests and reports six timeouts', () async {
+      final server = _Loopback(6);
+      await server.start();
+      final token = CancelToken();
+      await expectLater(
+        lookupIpQuality(server.dio, _ip, cancelToken: token, timeout: timeout),
+        throwsA(
+          isA<IpQualityLookupException>().having(
+            (e) => e.failures.map((f) => f.status),
+            'statuses',
+            List.filled(6, IpQualitySourceStatus.timeout),
+          ),
+        ),
+      );
+      expect(token.isCancelled, isFalse);
+      await server.drained.future.timeout(limit);
+    });
+
+    test('releases the first wave before the fallback replies', () async {
+      final server = _Loopback(3);
+      server.replies['ident.me'] = samples[IpQualitySource.identMe]!.$1;
+      server.replies['ip-api.com'] = {'status': 'fail'};
+      server.replies['api.ipapi.is'] = {};
+      await server.start();
+      final quality = await lookupIpQuality(
+        server.dio,
+        _ip,
+        cancelToken: CancelToken(),
+        timeout: timeout,
+      );
+      expect(quality, samples[IpQualitySource.identMe]!.$2);
+      expect(server.drained.isCompleted, isTrue);
+    });
+
+    test('a reused token still cancels all concurrent lookups', () async {
+      final server = _Loopback(6);
+      await server.start();
+      final token = _CountingToken();
+      for (final source in _hosts.keys) {
+        server.replies[_hosts[source]!] = samples[source]!.$1;
+      }
+      for (var i = 0; i < 100; i++) {
+        await lookupIpQuality(server.dio, _ip, cancelToken: token);
+      }
+      expect(token.listeners, 1);
+      server.replies.clear();
+      final pending = [
+        for (var i = 0; i < 2; i++)
+          expectLater(
+            lookupIpQuality(server.dio, _ip, cancelToken: token),
+            throwsA(isA<IpQualityLookupException>()),
+          ),
+      ];
+      await server.accepted.future.timeout(limit);
+      token.cancel();
+      await Future.wait(pending).timeout(limit);
+      await server.drained.future.timeout(limit);
+      expect(server.stalled, 6);
+    });
   });
 
   test('lists why each source failed when none determines a type', () async {
