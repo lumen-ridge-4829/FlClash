@@ -1074,8 +1074,14 @@ abstract class AppLocalizations {
   /// No description provided for @project.
   ///
   /// In en, this message translates to:
-  /// **'Project'**
+  /// **'Project link'**
   String get project;
+
+  /// No description provided for @originalProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Original project'**
+  String get originalProject;
 
   /// No description provided for @core.
   ///

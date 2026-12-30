@@ -246,8 +246,8 @@ void main() {
         .read(themeSettingProvider.notifier)
         .update((state) => state.copyWith(filledPrefixIcons: true));
     await tester.pump();
-    expect(find.byType(GlyphBadge), findsNWidgets(6));
-    expectVariedGlyphSections([4]);
+    expect(find.byType(GlyphBadge), findsNWidgets(7));
+    expectVariedGlyphSections([5]);
     final hero = find.byWidgetPredicate(
       (widget) => widget.runtimeType.toString() == '_AboutHero',
     );

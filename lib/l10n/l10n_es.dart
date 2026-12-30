@@ -532,7 +532,10 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get project => 'Proyecto';
+  String get project => 'Enlace del proyecto';
+
+  @override
+  String get originalProject => 'Proyecto original';
 
   @override
   String get core => 'Núcleo';

@@ -524,7 +524,10 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get project => 'Проект';
+  String get project => 'Ссылка на проект';
+
+  @override
+  String get originalProject => 'Исходный проект';
 
   @override
   String get core => 'Ядро';

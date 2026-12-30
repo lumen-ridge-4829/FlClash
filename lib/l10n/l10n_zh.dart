@@ -509,7 +509,10 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get project => '项目';
+  String get project => '项目地址';
+
+  @override
+  String get originalProject => '原始项目';
 
   @override
   String get core => '内核';
