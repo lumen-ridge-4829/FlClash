@@ -160,23 +160,98 @@ void _batchTests() {
     });
   }
 
-  testWidgets('a list supersedes an earlier lookup in the same session', (
+  testWidgets('a lookup cannot overwrite a new session without a list', (
     tester,
   ) async {
     final harness = _harness();
     final container = await _pumpConnected(tester, harness);
     final api = harness.mocks.api;
-    final response = Completer<ProviderInfo>();
-    when(() => api.provider('p0')).thenAnswer((_) => response.future);
-    when(api.providers).thenAnswer((_) async => [_providerInfo('p0', 2)]);
-    harness.feeds.events
-      ..add([_loaded('p0')])
-      ..add(burst);
-    await tester.pump();
-    response.complete(_providerInfo('p0', 1));
-    await tester.pump();
+    final first = Completer<ProviderInfo>();
+    container.read(providersProvider.notifier).value = [
+      providerOf(_providerInfo('p0', 0)),
+    ];
+    when(() => api.readySession).thenReturn(1);
+    when(() => api.provider('p0')).thenAnswer((_) => first.future);
+    harness.feeds.events.add([_loaded('p0')]);
+    await tester.idle();
+    verify(() => api.provider('p0')).called(1);
+
+    when(() => api.readySession).thenReturn(2);
+    when(
+      () => api.provider('p0'),
+    ).thenAnswer((_) async => _providerInfo('p0', 2));
+    harness.feeds.events.add([_loaded('p0')]);
+    await tester.idle();
     expect(container.read(providersProvider).single.count, 2);
+    first.complete(_providerInfo('p0', 1));
+    await tester.idle();
+    expect(container.read(providersProvider).single.count, 2);
+    verify(() => api.provider('p0')).called(1);
+    verifyNever(api.providers);
   });
+
+  for (final (outcome, error) in [
+    ('fails', const CoreMethodException(code: 'internal', message: 'failed')),
+    ('times out', TimeoutException('provider.list')),
+    ('succeeds', null),
+  ]) {
+    testWidgets('a late lookup after the list $outcome', (tester) async {
+      final harness = _harness();
+      final container = await _pumpConnected(tester, harness);
+      final api = harness.mocks.api;
+      when(() => api.readySession).thenReturn(1);
+      final lookup = Completer<ProviderInfo>();
+      final list = Completer<List<ProviderInfo>>();
+      final calls = <String>[];
+      when(() => api.provider(any())).thenAnswer((call) {
+        calls.add('get ${call.positionalArguments.single}');
+        return lookup.future;
+      });
+      when(api.providers).thenAnswer((_) {
+        calls.add('list');
+        return list.future;
+      });
+      final events = [
+        for (var i = 0; i < 5; i++)
+          ResourceUpdateEvent(
+            kind: ResourceKind.proxyProvider,
+            name: 'p$i',
+            phase: ResourcePhase.unchanged,
+          ),
+      ];
+      container.read(providersProvider.notifier).value = [
+        for (final event in events) providerOf(_providerInfo(event.name, 0)),
+      ];
+      final published = <int>[];
+      container.listen(
+        providersProvider,
+        (_, rows) => published.add(rows.first.count),
+      );
+      harness.feeds.events.add([events.first]);
+      await tester.idle();
+      expect(calls, ['get p0']);
+      harness.feeds.events.add(events.sublist(1));
+      await tester.idle();
+      expect(calls, ['get p0', 'list']);
+
+      if (error == null) {
+        list.complete([
+          _providerInfo('p0', 2),
+          for (final event in events.skip(1)) _providerInfo(event.name, 0),
+        ]);
+      } else {
+        list.completeError(error);
+      }
+      await tester.idle();
+      expect(published, error == null ? [2] : isEmpty);
+      lookup.complete(_providerInfo('p0', 1));
+      await tester.idle();
+      final expected = error == null ? 2 : 1;
+      expect(container.read(providersProvider).first.count, expected);
+      expect(published, [expected]);
+      expect(calls, ['get p0', 'list']);
+    });
+  }
 
   StateChangedEvent pick(int seq, String group, String proxy) =>
       StateChangedEvent(
