@@ -476,7 +476,7 @@ final class ProfileRulesProvider
   }
 }
 
-String _$profileRulesHash() => r'a8ffc4b521b370822a83a3c223a3e57751d8ec88';
+String _$profileRulesHash() => r'2477b7c4f04816cf0794dbf1a2117a6336cf8532';
 
 /// What the standard extension adds to a profile, or a custom profile's rules.
 

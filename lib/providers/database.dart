@@ -554,6 +554,9 @@ class IconSets extends _$IconSets with AsyncNotifierMixin, OptimisticMixin {
 mixin RuleListMixin on OptimisticMixin<List<Rule>> {
   Future<void> persistRule(Rule rule);
 
+  Future<void> _persistRules(List<Rule> rules) =>
+      database.rulesDao.putRules(rules);
+
   @override
   List<Rule> get value => state.value ?? [];
 
@@ -586,14 +589,7 @@ mixin RuleListMixin on OptimisticMixin<List<Rule>> {
       for (final (index, rule) in rules.indexed)
         rule.copyWith(order: orders[index]),
     ];
-    optimistic(
-      [...newRules, ...value],
-      () => database.transaction(() async {
-        for (final rule in newRules) {
-          await persistRule(rule);
-        }
-      }),
-    );
+    _insertRules([...newRules, ...value], newRules);
   }
 
   void delAll(Iterable<int> ruleIds) {
@@ -624,14 +620,11 @@ mixin RuleListMixin on OptimisticMixin<List<Rule>> {
     if (inserted.isEmpty) {
       return;
     }
-    optimistic(
-      next,
-      () => database.transaction(() async {
-        for (final rule in inserted) {
-          await persistRule(rule);
-        }
-      }),
-    );
+    _insertRules(next, inserted);
+  }
+
+  void _insertRules(List<Rule> next, List<Rule> inserted) {
+    optimistic(next, () => database.transaction(() => _persistRules(inserted)));
   }
 
   void order(int oldIndex, int newIndex) {
@@ -685,6 +678,10 @@ class ProfileRules extends _$ProfileRules
   @override
   Future<void> persistRule(Rule rule) =>
       database.rulesDao.putRule(rule, profileId: profileId);
+
+  @override
+  Future<void> _persistRules(List<Rule> rules) =>
+      database.rulesDao.putRules(rules, profileId: profileId);
 
   void setAll(List<Rule> rules) {
     final dao = database.rulesDao;
