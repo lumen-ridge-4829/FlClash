@@ -221,7 +221,14 @@ class _UsageViewState extends ConsumerState<UsageView>
   @override
   Widget build(BuildContext context) {
     if (!isPageActive || !ref.watch(appVisibleProvider)) {
-      if (_controller.hasClients) _resumeOffset = _controller.offset;
+      if (_controller.hasClients && _controller.position.hasContentDimensions) {
+        final position = _controller.position;
+        _resumeOffset = position.pixels
+            .clamp(position.minScrollExtent, position.maxScrollExtent)
+            .toDouble();
+        final storage = position.context.storageContext;
+        PageStorage.maybeOf(storage)?.writeState(storage, _resumeOffset);
+      }
       _cache?.dispose();
       _cache = null;
       _shown = null;
