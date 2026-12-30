@@ -63,6 +63,8 @@ class ScriptsAction extends _$ScriptsAction {
       _refresh(script, moveTo: url);
 
   Future<bool> _refresh(Script script, {String? moveTo, TaskPool? pool}) async {
+    final backup = ref.read(backupActionProvider.notifier);
+    if (backup._restoring.contains(script.updatingKey)) return false;
     final keys = ref.read(updatingKeysProvider.notifier);
     final operation = keys.start(script.updatingKey);
     bool active() =>
@@ -83,6 +85,7 @@ class ScriptsAction extends _$ScriptsAction {
       }
       final url = moveTo ?? script.url!;
       final response = await request.getTextResponseForUrl(url);
+      if (!active()) return false;
       return _writes.run(
         () async =>
             active() && await _publish(script, response.data ?? '', url: url),

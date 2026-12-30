@@ -4,7 +4,7 @@ const _maxManualDownloads = 3;
 
 @Riverpod(keepAlive: true)
 class ResourcesAction extends _$ResourcesAction {
-  var _autoUpdating = false;
+  Set<String>? _skippedInAutoUpdate;
   Future<List<UpdatingMessage>>? _manualUpdate;
 
   @override
@@ -124,19 +124,18 @@ class ResourcesAction extends _$ResourcesAction {
   }
 
   /// Geo files are left to the Core, which reads the same two settings.
-  Future<void> autoUpdate() => _autoUpdate(_due());
+  Future<void> autoUpdate() => _autoUpdate();
 
   /// Fetches the module files a restore or a disabled MITM left missing.
-  Future<void> autoUpdateModules() => _autoUpdate(_dueModules());
+  Future<void> autoUpdateModules() => _autoUpdate(modulesOnly: true);
 
-  Future<void> _autoUpdate(
-    Stream<(String, Future<void> Function())> due,
-  ) async {
-    if (_autoUpdating) {
-      return;
-    }
-    _autoUpdating = true;
+  Future<void> _autoUpdate({bool modulesOnly = false}) async {
+    if (_skippedInAutoUpdate != null) return;
+    final skipped = _skippedInAutoUpdate = {
+      ...ref.read(backupActionProvider.notifier)._restoring,
+    };
     try {
+      final due = modulesOnly ? _dueModules() : _due(skipped);
       await for (final (label, update) in due) {
         if (!ref.mounted) return;
         try {
@@ -154,19 +153,20 @@ class ResourcesAction extends _$ResourcesAction {
         logLevel: LogLevel.warning,
       );
     } finally {
-      _autoUpdating = false;
+      _skippedInAutoUpdate = null;
     }
   }
 
   /// A resource is read when its turn comes, after the ones before it have
   /// downloaded, so one deleted or refreshed meanwhile is not fetched again.
-  Stream<(String, Future<void> Function())> _due() async* {
+  Stream<(String, Future<void> Function())> _due(Set<String> skipped) async* {
     final profiles = ref.read(profilesActionProvider.notifier);
     for (final id in [
       for (final profile in ref.read(profilesProvider)) profile.id,
     ]) {
       final profile = ref.read(profilesProvider).getProfile(id);
       if (profile != null &&
+          !skipped.contains(profile.updatingKey) &&
           profile.type == ProfileType.url &&
           profile.autoUpdate &&
           (profile.lastUpdateDate
@@ -189,7 +189,8 @@ class ResourcesAction extends _$ResourcesAction {
       await for (final id in database.scriptsDao.remoteIds()) {
         final script = await database.scriptsDao.get(id).getSingleOrNull();
         if (script?.url?.trim().isNotEmpty == true &&
-            _isDue(script!.lastUpdateTime)) {
+            !skipped.contains(script!.updatingKey) &&
+            _isDue(script.lastUpdateTime)) {
           yield (script.label, () => scripts.updateScript(script));
         }
       }

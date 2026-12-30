@@ -8,6 +8,8 @@ typedef BackupFetch = Future<String?> Function(String downloadPath);
 
 @Riverpod(keepAlive: true)
 class BackupAction extends _$BackupAction {
+  Set<String> _restoring = const {};
+
   @override
   void build() {}
 
@@ -118,20 +120,15 @@ class BackupAction extends _$BackupAction {
         : Config.fromJson(configMap);
     if (data.snapshot case final snapshot?) {
       final strategy = ref.read(appSettingProvider).restoreStrategy;
-      final previousProviders = await database.clashProvidersDao.query().get();
-      final putBack = stagingDirPath == null
-          ? null
-          : await _copyStagedFiles(snapshot, stagingDirPath);
-      try {
-        await database.restore(
+      final scripts = ref.read(scriptsActionProvider.notifier);
+      // A script publish already past its token check must finish before we copy.
+      await scripts._writes.run(
+        () => _restoreSnapshot(
           snapshot,
-          isOverride: strategy == RestoreStrategy.override,
-        );
-      } catch (_) {
-        await putBack?.call();
-        rethrow;
-      }
-      await _clearReplacedProviderCaches(previousProviders);
+          stagingDirPath,
+          replace: strategy == RestoreStrategy.override && snapshot.complete,
+        ),
+      );
     }
     if (config != null) {
       _restoreSettings(config, configMap?['patchClashConfig']);
@@ -142,6 +139,40 @@ class BackupAction extends _$BackupAction {
     await action.clean();
     if (ref.mounted) {
       unawaited(ref.read(resourcesActionProvider.notifier).autoUpdateModules());
+    }
+  }
+
+  Future<void> _restoreSnapshot(
+    DatabaseSnapshot snapshot,
+    String? stagingDirPath, {
+    required bool replace,
+  }) async {
+    _restoring = {
+      for (final profile in snapshot.profiles) profile.updatingKey,
+      for (final script in snapshot.scripts) script.updatingKey,
+      if (replace && ref.read(profilesProvider.exists))
+        for (final profile in ref.read(profilesProvider)) profile.updatingKey,
+    };
+    try {
+      // Queued downloads can outlive the restore without holding a token yet.
+      final profiles = ref.read(profilesActionProvider.notifier);
+      final resources = ref.read(resourcesActionProvider.notifier);
+      profiles._skippedInBatch?.addAll(_restoring);
+      resources._skippedInAutoUpdate?.addAll(_restoring);
+      ref.read(updatingKeysProvider.notifier).stopKeys(_restoring);
+      final previousProviders = await database.clashProvidersDao.query().get();
+      final putBack = stagingDirPath == null
+          ? null
+          : await _copyStagedFiles(snapshot, stagingDirPath);
+      try {
+        await database.restore(snapshot, isOverride: replace);
+      } catch (_) {
+        await putBack?.call();
+        rethrow;
+      }
+      await _clearReplacedProviderCaches(previousProviders);
+    } finally {
+      _restoring = const {};
     }
   }
 
