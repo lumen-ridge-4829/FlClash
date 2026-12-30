@@ -1,13 +1,9 @@
-// Holds issues to the forms in .github/ISSUE_TEMPLATE: labels an incomplete one `needs-info` with a comment,
-// closes it 7 days later, and locks every issue 30 days after it closed. Issues opened or closed before GATE_SINCE,
-// the day the gate reached main, are left as they were. Run by .github/workflows/issue-gate.yaml.
 const fs = require('fs');
 const path = require('path');
 
 const NEEDS_INFO = 'needs-info';
 const MARKER = '<!-- issue-gate -->';
 const CLOSE_AFTER_DAYS = 7;
-const LOCK_AFTER_DAYS = 30;
 const UNRELEASED_COMMIT_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EXEMPT = ['OWNER', 'MEMBER', 'COLLABORATOR'];
@@ -26,7 +22,7 @@ function parseForm(text) {
   const form = { title: '', labels: [], fields: [] };
   let field = null;
   let option = null;
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/)) {
     const title = line.match(/^title:\s*(.+)$/);
     if (title) form.title = unquote(title[1]);
     const labels = line.match(/^labels:\s*\[(.*)\]\s*$/);
@@ -214,34 +210,4 @@ async function check({ github, context, root }) {
   }
 }
 
-async function sweep({ github, context, now = Date.now() }) {
-  const repo = context.repo;
-  const open = await github.paginate(github.rest.issues.listForRepo, {
-    ...repo,
-    state: 'open',
-    labels: NEEDS_INFO,
-  });
-  for (const issue of open.filter((item) => !item.pull_request)) {
-    const events = await github.paginate(github.rest.issues.listEvents, { ...repo, issue_number: issue.number });
-    const labelled = events
-      .filter((event) => event.event === 'labeled' && event.label && event.label.name === NEEDS_INFO)
-      .map((event) => Date.parse(event.created_at));
-    if (labelled.length === 0 || now - Math.max(...labelled) < CLOSE_AFTER_DAYS * DAY_MS) continue;
-    await github.rest.issues.update({
-      ...repo,
-      issue_number: issue.number,
-      state: 'closed',
-      state_reason: 'not_planned',
-    });
-  }
-  const last = new Date(now - (LOCK_AFTER_DAYS + 1) * DAY_MS).toISOString().slice(0, 10);
-  if (last < GATE_SINCE) return;
-  const stale = await github.paginate(github.rest.search.issuesAndPullRequests, {
-    q: `repo:${repo.owner}/${repo.repo} is:issue is:closed is:unlocked closed:${GATE_SINCE}..${last}`,
-  });
-  for (const issue of stale) {
-    await github.rest.issues.lock({ ...repo, issue_number: issue.number });
-  }
-}
-
-module.exports = { check, sweep, parseForm, sections, formProblems, titleProblems, problemsOf, matchForm, loadForms };
+module.exports = { check, parseForm, problemsOf, loadForms };

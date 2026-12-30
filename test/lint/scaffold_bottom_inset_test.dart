@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -66,13 +63,8 @@ void main() {
   test('pages read the bottom inset below the scaffold that adds to it', () {
     final offenders = <String>[];
 
-    for (final entity in sourceEntities()) {
-      if (entity is! File ||
-          !entity.path.endsWith('.dart') ||
-          entity.path.contains('/generated/')) {
-        continue;
-      }
-      final path = p.relative(entity.path);
+    for (final entity in dartSources()) {
+      final path = posixRelative(entity.path);
       final lines = entity.readAsLinesSync();
       for (final (index, line) in lines.indexed) {
         if (_scopeRead.hasMatch(line)) {

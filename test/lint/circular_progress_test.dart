@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -10,20 +8,13 @@ void main() {
   test('lib and prism_ui show circular loading with ActivityIndicator', () {
     final offenders = <String>[];
 
-    for (final entity in sourceEntities(uiSourceRoots)) {
-      if (entity is! File ||
-          !entity.path.endsWith('.dart') ||
-          entity.path.contains('/generated/')) {
-        continue;
-      }
-      final lines = entity.readAsLinesSync();
-      for (var i = 0; i < lines.length; i++) {
-        if (_circularProgress.hasMatch(lines[i])) {
-          offenders.add(
-            '${entity.path}:${i + 1} — use ActivityIndicator, sized as the '
-            'glyph it stands in for.',
-          );
-        }
+    final files = dartSources(uiSourceRoots);
+    for (final (path, number, line) in sourceLines(files)) {
+      if (_circularProgress.hasMatch(line)) {
+        offenders.add(
+          '$path:$number — use ActivityIndicator, sized as the '
+          'glyph it stands in for.',
+        );
       }
     }
 

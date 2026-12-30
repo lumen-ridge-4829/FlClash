@@ -70,17 +70,19 @@ void main() {
       expect(readOnce, [firstRule]);
 
       final emissions = <List<Rule>>[];
+      final firstArrived = Completer<void>();
       final secondArrived = Completer<void>();
       final sub = db.watchApart([db.rules], _readGlobalRules).listen((rows) {
         emissions.add(rows);
+        if (emissions.length == 1) firstArrived.complete();
         if (rows.length == 2 && !secondArrived.isCompleted) {
           secondArrived.complete();
         }
       });
       addTearDown(sub.cancel);
 
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(emissions.last, [firstRule]);
+      await firstArrived.future.timeout(const Duration(seconds: 5));
+      expect(emissions.first, [firstRule]);
 
       const secondRule = Rule(
         id: 11,

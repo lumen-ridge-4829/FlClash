@@ -337,6 +337,24 @@ hooks:
     },
   );
 
+  test('AppImage normalizes the complete tree just before packaging', () {
+    final context = _context(ReleaseOs.linux);
+    final steps = planAppImage(context).steps;
+    final appDir = p.join(
+      context.stagingPath('appimage'),
+      '${context.linuxBinaryName}.AppDir',
+    );
+    final chmods = steps.whereType<Command>().where(
+      (step) => step.executable == 'chmod',
+    );
+    expect(chmods.map((step) => step.arguments), [
+      ['+x', p.join(appDir, 'AppRun')],
+      ['-R', 'u=rwX,go=rX', appDir],
+    ]);
+    expect(steps[steps.length - 2], same(chmods.last));
+    expect((steps.last as Command).executable, 'appimagetool');
+  });
+
   test('the AppImage passes launch arguments on and keeps LD_LIBRARY_PATH', () {
     final appRun = appImageAppRun('FlClash');
 

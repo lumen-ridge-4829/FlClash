@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -37,12 +35,7 @@ void main() {
   test('glyphs inside filled buttons are drawn filled', () {
     final offenders = <String>[];
 
-    for (final entity in sourceEntities(uiSourceRoots)) {
-      if (entity is! File ||
-          !entity.path.endsWith('.dart') ||
-          entity.path.contains('/generated/')) {
-        continue;
-      }
+    for (final entity in dartSources(uiSourceRoots)) {
       final source = entity.readAsStringSync();
       for (final button in _filledButton.allMatches(source)) {
         final end = _closingParen(source, button.end - 1);
@@ -54,10 +47,9 @@ void main() {
             _closingParen(source, button.end + glyph.end - 1) + 1,
           );
           if (!_filled.hasMatch(call)) {
-            final line = '\n'.allMatches(source.substring(0, start)).length;
             offenders.add(
-              '${entity.path}:${line + 1} — ${button[0]} holds $call; '
-              'pass fill: 1.',
+              '${posixRelative(entity.path)}:${lineOf(source, start)} — '
+              '${button[0]} holds $call; pass fill: 1.',
             );
           }
         }

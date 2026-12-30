@@ -22,6 +22,14 @@ ProcessResult _make(List<String> arguments) {
 }
 
 void main() {
+  test('core-sent-config clears both spellings of the Cargo proxy', () {
+    final recipe = _makefile.singleWhere(
+      (line) => line.contains('dart tool/check_sent_config.dart'),
+    );
+    expect(recipe, contains('-u all_proxy'));
+    expect(recipe, contains('-u ALL_PROXY'));
+  });
+
   test('every target is phony and carries a ## description', () {
     final defined = {
       for (final line in _makefile)

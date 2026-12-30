@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'sources.dart';
+
 const _platformLibraries = ['native/tray.dart', 'native/window.dart'];
 
 const _platformModules = [
@@ -23,7 +25,7 @@ Set<String> _closureOfCommonBarrel() {
       return 'lib/${uri.substring('package:fl_clash/'.length)}';
     }
     if (uri.startsWith('dart:') || uri.startsWith('package:')) return uri;
-    return p.normalize(p.join(p.dirname(from), uri));
+    return p.posix.normalize(p.posix.join(p.posix.dirname(from), uri));
   }
 
   final directive = RegExp(
@@ -53,13 +55,7 @@ Iterable<File> _dartFilesIn(String root) sync* {
   if (!directory.existsSync()) {
     fail('$root no longer exists; update this test.');
   }
-  for (final entity in directory.listSync(recursive: true)) {
-    if (entity is File &&
-        entity.path.endsWith('.dart') &&
-        !entity.path.contains('/generated/')) {
-      yield entity;
-    }
-  }
+  yield* dartSources([root]);
 }
 
 void main() {
@@ -85,7 +81,7 @@ void main() {
 
     for (final root in ['lib/common', 'lib/enum', 'lib/models']) {
       for (final file in _dartFilesIn(root)) {
-        final relative = p.relative(file.path);
+        final relative = posixRelative(file.path);
         if (_platformModules.contains(relative)) {
           continue;
         }
@@ -143,8 +139,8 @@ void main() {
         "import 'package:fl_clash/manager/manager.dart';",
       )) {
         offenders.add(
-          '${p.relative(file.path)} — import the one manager it needs, not the '
-          'barrel that reaches every platform manager',
+          '${posixRelative(file.path)} — import the one manager it needs, '
+          'not the barrel that reaches every platform manager',
         );
       }
     }

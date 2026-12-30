@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -19,8 +18,6 @@ const _disposableTypes = {
 /// Fields the analyzer would flag that are deliberately never released, keyed by
 /// `<path>#<field>`. Everything here has to outlive the process, not a widget.
 const _allowed = {
-  // `CoreEventManager` is a private-constructor singleton that fans core events
-  // out for the whole run; closing its controller would end event delivery.
   // `App` is the process-wide Android plugin; the notifier relays keyboard
   // state from the platform channel for the whole run.
   'lib/plugins/app.dart#floatingKeyboard',
@@ -46,12 +43,6 @@ final _lateDeclaration = RegExp(
   r'(?:<[\w<>,\s?]*>)?\??\s+(_?[A-Za-z]\w*)\s*;',
 );
 
-bool _isGenerated(String path) {
-  return path.contains('/generated/') ||
-      path.endsWith('.g.dart') ||
-      path.endsWith('.freezed.dart');
-}
-
 void main() {
   test('every self-created disposable field is released in the same file', () {
     final offenders = <String>[];
@@ -60,8 +51,8 @@ void main() {
       if (entity is! File || !entity.path.endsWith('.dart')) {
         continue;
       }
-      final relative = p.relative(entity.path);
-      if (_isGenerated(relative)) {
+      final relative = posixRelative(entity.path);
+      if (isGeneratedDart(relative)) {
         continue;
       }
       final source = entity.readAsStringSync();

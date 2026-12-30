@@ -46,6 +46,22 @@ test('the forms prefill the prefixes the title check strips', () => {
   assert.equal(form('feature_request.yml').title, '[Feature] ');
 });
 
+test('a CRLF checkout preserves quoted titles, field names and checkbox labels', () => {
+  const lines = [
+    'title: "[BUG] "',
+    'labels: [bug]',
+    'body:',
+    '  - type: checkboxes',
+    '    id: checks',
+    '    attributes:',
+    '      label: Steps',
+    '      options:',
+    '        - label: Reproduced',
+    '          required: true',
+  ];
+  assert.deepEqual(gate.parseForm(lines.join('\r\n')), gate.parseForm(lines.join('\n')));
+});
+
 test('a complete issue with a real title has no problems', async () => {
   assert.deepEqual(await problems('bug_report.yml', '[BUG] The app crashes on start'), []);
   assert.deepEqual(await problems('feature_request.yml', '[Feature] Sort proxies by name'), []);

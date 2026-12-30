@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -14,7 +13,6 @@ final _flutterList = RegExp(
 const _allowed = {
   'lib/ui/scaffold/scaffold_actions.dart': 'the keyword strip runs sideways',
   'lib/features/editor/completion_popup.dart': 'a few suggestions at most',
-  'lib/views/dashboard/edit.dart': 'a few cards, each lifting its own way',
 };
 
 void main() {
@@ -24,16 +22,15 @@ void main() {
       if (entity is! File || !entity.path.endsWith('.dart')) {
         continue;
       }
-      final path = p.relative(entity.path);
+      final path = posixRelative(entity.path);
       if (_allowed.containsKey(path)) {
         continue;
       }
       final source = entity.readAsStringSync();
       for (final match in _flutterList.allMatches(source)) {
-        final line = '\n'.allMatches(source.substring(0, match.start)).length;
         offenders.add(
-          '$path:${line + 1} — ${match[0]} lays out every row a scrollbar '
-          'drag passes; use the prism_list equivalent.',
+          '$path:${lineOf(source, match.start)} — ${match[0]} lays out every row '
+          'a scrollbar drag passes; use the prism_list equivalent.',
         );
       }
     }

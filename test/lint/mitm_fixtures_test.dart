@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'sources.dart';
+
 const _self = 'test/lint/mitm_fixtures_test.dart';
 const _markerFile = 'tool/hooks/mitm_markers.txt';
 const _linkFile = 'tool/hooks/mitm_links.txt';
@@ -156,9 +158,6 @@ bool _passes(String host, Set<String> allowed) =>
     _reserved.hasMatch(host) ||
     allowed.any((entry) => host == entry || host.endsWith('.$entry'));
 
-int _lineOf(String source, int offset) =>
-    '\n'.allMatches(source.substring(0, offset)).length + 1;
-
 List<String> _markProblems(String path, String source) {
   final lower = source.toLowerCase();
   final problems = <String>[];
@@ -166,7 +165,7 @@ List<String> _markProblems(String path, String source) {
     final index = lower.indexOf(marker.toLowerCase());
     if (index >= 0) {
       problems.add(
-        '$path:${_lineOf(lower, index)} — `$marker` marks a published '
+        '$path:${lineOf(lower, index)} — `$marker` marks a published '
         'third-party module: $_markRule',
       );
     }
@@ -214,7 +213,7 @@ List<String> _hostProblems(String path, String source, _Allowed allowed) {
   final problems = <String>[];
   final texts = path.endsWith('.dart') ? _dartTexts(source) : [(0, source)];
   for (final (start, text) in texts) {
-    final first = _lineOf(source, start);
+    final first = lineOf(source, start);
     for (final (index, line) in text.split('\n').indexed) {
       for (final host in _hostsIn(line)) {
         if (!_passes(host, allowed[path] ?? const {})) {

@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'sources.dart';
+
 const _entryPoints = ['lib/main.dart'];
 
 /// Types, and the top level names a file publishes alongside them — the
@@ -14,20 +16,14 @@ final _declaration = RegExp(
   multiLine: true,
 );
 
-Iterable<File> _dartFiles({required bool includeGenerated}) sync* {
+Iterable<File> _dartFiles() sync* {
   for (final root in ['lib', 'test', 'tool', 'plugins']) {
     final directory = Directory(root);
     if (!directory.existsSync()) {
       fail('$root no longer exists; update this test.');
     }
     for (final entity in directory.listSync(recursive: true)) {
-      if (entity is! File || !entity.path.endsWith('.dart')) continue;
-      final generated =
-          entity.path.endsWith('.g.dart') ||
-          entity.path.endsWith('.freezed.dart') ||
-          entity.path.contains('/generated/');
-      if (generated && !includeGenerated) continue;
-      yield entity;
+      if (entity is File && entity.path.endsWith('.dart')) yield entity;
     }
   }
 }
@@ -48,12 +44,12 @@ void main() {
     // Generated code counts as a consumer but never as a declarer: a riverpod
     // notifier is reached through the provider its annotation generates.
     final consumers = {
-      for (final file in _dartFiles(includeGenerated: true))
-        file.path: file.readAsStringSync(),
+      for (final file in _dartFiles())
+        posixRelative(file.path): file.readAsStringSync(),
     };
     final sources = {
-      for (final file in _dartFiles(includeGenerated: false))
-        file.path: consumers[file.path]!,
+      for (final MapEntry(key: path, value: source) in consumers.entries)
+        if (!isGeneratedDart(path)) path: source,
     };
     final barrels = {
       for (final MapEntry(key: path, value: source) in sources.entries)
@@ -61,6 +57,7 @@ void main() {
     };
 
     final orphans = <String>[];
+    var checked = 0;
 
     for (final MapEntry(key: path, value: source) in sources.entries) {
       if (!path.startsWith('lib/')) {
@@ -77,6 +74,7 @@ void main() {
           .map((match) => match.group(1) ?? match.group(2)!)
           .toSet();
       if (names.isEmpty) continue;
+      checked++;
 
       final used = consumers.entries.any((entry) {
         if (entry.key == path || barrels.contains(entry.key)) return false;
@@ -91,6 +89,7 @@ void main() {
       }
     }
 
+    expect(checked, isPositive, reason: 'No declarations checked under lib/.');
     expect(orphans, isEmpty, reason: orphans.join('\n'));
   });
 }
