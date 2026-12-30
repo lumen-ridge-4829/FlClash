@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_clash/application.dart';
 import 'package:fl_clash/manager/hotkey_manager.dart';
 import 'package:fl_clash/manager/manager.dart';
@@ -54,6 +56,35 @@ Widget _stack({required bool isDesktop}) {
 }
 
 void main() {
+  testWidgets('auto updates retry after failure and stop on disposal', (
+    tester,
+  ) async {
+    const interval = Duration(minutes: 20);
+    final blocked = Completer<void>();
+    var calls = 0;
+    var mounted = true;
+    final timer = ResourceUpdateTimer(
+      mounted: () => mounted,
+      update: () async {
+        if (++calls == 1) throw StateError('database unavailable');
+        await blocked.future;
+      },
+    );
+    addTearDown(timer.cancel);
+
+    await tester.pump(interval);
+    expect(calls, 1);
+    await tester.pump(interval);
+    expect(calls, 2);
+    await tester.pump(interval);
+    expect(calls, 2);
+    mounted = false;
+    blocked.complete();
+    await tester.pump(interval);
+    await tester.pump(interval);
+    expect(calls, 2);
+  });
+
   test('the desktop manager stack nests in ownership order', () {
     expect(_chainFrom(_stack(isDesktop: true)), [
       AppEnvManager,

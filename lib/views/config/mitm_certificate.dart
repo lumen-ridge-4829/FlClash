@@ -245,6 +245,7 @@ class _MitmCertificateSheetState extends ConsumerState<MitmCertificateSheet>
   ) async {
     final appLocalizations = context.appLocalizations;
     await ref.read(mitmTrustStateProvider.notifier).refresh();
+    if (!context.mounted) return false;
     final root = ref.read(mitmTrustStateProvider).value?.rootAvailable == true;
     final res = await dialogs.showMessage(
       title: appLocalizations.installCertificate,

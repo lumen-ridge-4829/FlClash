@@ -57,8 +57,13 @@ extension SubscriptionInfoExt on SubscriptionInfo {
   double? get usage =>
       total > 0 ? ((upload + download) / total).clamp(0.0, 1.0) : null;
 
-  DateTime? get expireDate =>
-      expire > 0 ? DateTime.fromMillisecondsSinceEpoch(expire * 1000) : null;
+  DateTime? get expireDate {
+    const maxSeconds = 100000000 * Duration.secondsPerDay;
+    if (expire <= 0 || expire > maxSeconds) return null;
+    return DateTime.fromMillisecondsSinceEpoch(
+      expire * Duration.millisecondsPerSecond,
+    );
+  }
 }
 
 @freezed
@@ -169,25 +174,23 @@ extension ProfileExtension on Profile {
     required bool Function() accept,
   }) => _update(validate, accept);
 
-  Future<Profile?> _update(
-    ValidateConfig validate,
-    bool Function()? accept,
-  ) async {
-    final response = await request.getFileResponseForUrl(url);
-    final disposition = response.headers.firstValue('content-disposition');
-    final userinfo = response.headers.firstValue('subscription-userinfo');
-    return copyWith(
-      label: label.takeFirstValid([
-        getFileNameForDisposition(disposition),
-        defaultLabel,
-      ]),
-      subscriptionInfo: SubscriptionInfo.formHString(userinfo),
-    )._saveFile(
-      decompressUnlabeled(response.data ?? Uint8List(0)),
-      validate: validate,
-      accept: accept,
-    );
-  }
+  Future<Profile?> _update(ValidateConfig validate, bool Function()? accept) =>
+      _saveFile(
+        (staged) async {
+          final headers = await request.downloadSubscription(url, staged);
+          final disposition = headers.firstValue('content-disposition');
+          final userinfo = headers.firstValue('subscription-userinfo');
+          return copyWith(
+            label: label.takeFirstValid([
+              getFileNameForDisposition(disposition),
+              defaultLabel,
+            ]),
+            subscriptionInfo: SubscriptionInfo.formHString(userinfo),
+          );
+        },
+        validate: validate,
+        accept: accept,
+      );
 
   /// [onWrite] runs once [bytes] are valid, as the last thing before they
   /// replace the file.
@@ -196,7 +199,10 @@ extension ProfileExtension on Profile {
     required ValidateConfig validate,
     void Function()? onWrite,
   }) async => (await _saveFile(
-    bytes,
+    (staged) async {
+      await staged.writeAsBytes(bytes);
+      return this;
+    },
     validate: validate,
     accept: () {
       onWrite?.call();
@@ -205,26 +211,26 @@ extension ProfileExtension on Profile {
   ))!;
 
   Future<Profile?> _saveFile(
-    Uint8List bytes, {
+    Future<Profile> Function(File) stage, {
     required ValidateConfig validate,
     bool Function()? accept,
   }) async {
-    final path = await appPath.coreTempFilePath;
-    final tempFile = File(path);
+    final target = await file;
+    final staged = File('${target.path}.$uniqueId.tmp');
+    await staged.create(recursive: true, exclusive: true);
+    var published = false;
     try {
-      await tempFile.safeWriteAsBytes(bytes);
-      if (await validate(path, ageSecretKey) case final issue?) {
+      final profile = await stage(staged);
+      if (await validate(staged.path, ageSecretKey) case final issue?) {
         throw MessageException(issue);
       }
-      final mFile = await file;
-      await mFile.parent.create(recursive: true);
-      if (accept?.call() == false) {
-        return null;
-      }
-      await tempFile.copy(mFile.path);
+      if (accept?.call() == false) return null;
+      // No other save can intervene between accepting and publishing.
+      staged.renameSync(target.path);
+      published = true;
+      return profile.copyWith(lastUpdateDate: DateTime.now());
     } finally {
-      await tempFile.safeDelete();
+      if (!published) await staged.safeDelete();
     }
-    return copyWith(lastUpdateDate: DateTime.now());
   }
 }

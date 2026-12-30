@@ -10,6 +10,16 @@ import 'package:fl_clash/plugins/app.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _CountingCancelToken extends CancelToken {
+  var reads = 0;
+
+  @override
+  Future<DioException> get whenCancel {
+    reads++;
+    return super.whenCancel;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -348,6 +358,31 @@ void main() {
         methods().where((method) => method == 'queryDownload'),
         hasLength(1),
       );
+    });
+
+    testWidgets('can cancel a download waiting for the network', (
+      tester,
+    ) async {
+      answerQueries([state(1, 0), state(4, 0)]);
+      final cancelToken = _CountingCancelToken();
+      final cancelled = expectLater(
+        download(cancelToken: cancelToken),
+        throwsA(
+          isA<DioException>().having(CancelToken.isCancel, 'isCancel', isTrue),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+
+      cancelToken.cancel();
+      await tester.pump();
+      await cancelled;
+
+      expect(
+        methods().where((method) => method == 'queryDownload'),
+        hasLength(10),
+      );
+      expect(cancelToken.reads, 1);
     });
 
     test('fails when the download manager is unavailable', () async {

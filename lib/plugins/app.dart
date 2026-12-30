@@ -206,18 +206,24 @@ class App extends AppIconSource {
       );
       throw const SystemDownloadException(null);
     }
-    while (true) {
-      await Future.any([
-        Future<void>.delayed(_downloadPollInterval),
-        cancelToken.whenCancel,
-      ]);
-      if (cancelToken.cancelError case final error?) {
-        throw error;
-      }
+    void Function()? cancelPoll;
+    unawaited(cancelToken.whenCancel.then((_) => cancelPoll?.call()));
+    while (!cancelToken.isCancelled) {
+      final nextPoll = Completer<void>();
+      final timer = Timer(_downloadPollInterval, nextPoll.complete);
+      cancelPoll = () {
+        if (!timer.isActive) return;
+        timer.cancel();
+        nextPoll.complete();
+      };
+      await nextPoll.future;
+      cancelPoll = null;
+      if (cancelToken.isCancelled) break;
       final state = await methodChannel.invokeMapMethod<String, Object?>(
         'queryDownload',
         {'id': id},
       );
+      if (cancelToken.isCancelled) break;
       if (state == null) {
         throw const SystemDownloadException(null);
       }
@@ -229,6 +235,7 @@ class App extends AppIconSource {
           throw SystemDownloadException(state['reason'] as int?);
       }
     }
+    throw cancelToken.cancelError!;
   }
 
   Future<void> clearDownloads() async {

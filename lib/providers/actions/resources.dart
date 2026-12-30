@@ -1,8 +1,11 @@
 part of '../action.dart';
 
+const _maxManualDownloads = 3;
+
 @Riverpod(keepAlive: true)
 class ResourcesAction extends _$ResourcesAction {
   var _autoUpdating = false;
+  Future<List<UpdatingMessage>>? _manualUpdate;
 
   @override
   void build() {}
@@ -35,16 +38,20 @@ class ResourcesAction extends _$ResourcesAction {
 
   /// A geo file fails here only when the Core turns the request down; a
   /// download that fails later reaches the user from [GeoResourceAction].
-  Future<List<UpdatingMessage>> updateAll() async {
+  Future<List<UpdatingMessage>> updateAll() =>
+      _manualUpdate ??= _updateAll().whenComplete(() => _manualUpdate = null);
+
+  Future<List<UpdatingMessage>> _updateAll() async {
     final appLocalizations = currentAppLocalizations;
     final geoResourceAction = ref.read(geoResourceActionProvider.notifier);
     final failures = <UpdatingMessage>[];
+    final pool = TaskPool(_maxManualDownloads);
     Future<void> update(
       String key,
       String label,
       Future<void> Function() task,
-    ) async {
-      if (ref.read(updatingKeysProvider).contains(key)) {
+    ) => pool.run(() async {
+      if (!ref.mounted || ref.read(updatingKeysProvider).contains(key)) {
         return;
       }
       try {
@@ -57,7 +64,7 @@ class ResourcesAction extends _$ResourcesAction {
           ),
         );
       }
-    }
+    });
 
     final (iconSets, scripts, providers, modules) = await (
       database.iconSetsDao.query().get(),
@@ -124,6 +131,7 @@ class ResourcesAction extends _$ResourcesAction {
     _autoUpdating = true;
     try {
       await for (final (label, update) in due) {
+        if (!ref.mounted) return;
         try {
           await update();
         } catch (e) {
@@ -133,6 +141,11 @@ class ResourcesAction extends _$ResourcesAction {
           );
         }
       }
+    } catch (error) {
+      commonPrint.log(
+        'auto update enumeration: ${compactError(error)}',
+        logLevel: LogLevel.warning,
+      );
     } finally {
       _autoUpdating = false;
     }
@@ -174,9 +187,16 @@ class ResourcesAction extends _$ResourcesAction {
         if (ref.read(coreStatusProvider) != CoreStatus.connected) {
           break;
         }
-        if (provider.isRemote &&
-            _isDue((await provider.fileInfo)?.lastModified)) {
-          yield (provider.label, () => updateRuleProvider(provider));
+        if (provider.isRemote) {
+          yield (
+            provider.label,
+            () async {
+              final info = await provider.fileInfo;
+              if (ref.mounted && _isDue(info?.lastModified)) {
+                await updateRuleProvider(provider);
+              }
+            },
+          );
         }
       }
     }

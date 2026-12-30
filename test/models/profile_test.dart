@@ -5,6 +5,26 @@ import 'package:test/test.dart';
 
 void main() {
   group('SubscriptionInfo', () {
+    test('checks Unix seconds before converting to milliseconds', () {
+      const limit = 8640000000000;
+      expect(
+        const SubscriptionInfo(
+          expire: limit,
+        ).expireDate?.millisecondsSinceEpoch,
+        limit * 1000,
+      );
+      for (final seconds in [
+        -1,
+        0,
+        limit + 1,
+        1700000000000000,
+        0x7fffffffffffffff,
+      ]) {
+        expect(SubscriptionInfo(expire: seconds).expireDate, isNull);
+      }
+      expect(SubscriptionInfo.formHString('expire=1e70').expireDate, isNull);
+    });
+
     test('parses subscription-userinfo header values', () {
       final info = SubscriptionInfo.formHString(
         'upload=10; download=20; total=100; expire=200',

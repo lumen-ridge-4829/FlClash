@@ -8,6 +8,35 @@ import '../helpers/test_app.dart';
 import '../helpers/host_scaffold.dart';
 
 void main() {
+  testWidgets('an out-of-range expiry leaves traffic and details readable', (
+    tester,
+  ) async {
+    const info = SubscriptionInfo(
+      upload: 1024,
+      total: 1073741824,
+      expire: 1700000000000000,
+    );
+    await tester.pumpWidget(
+      HostApp(
+        builder: (context, child) => wrapAppScopes(context, child!),
+        home: const HostScaffold(
+          body: Column(
+            children: [
+              SubscriptionInfoView(subscriptionInfo: info),
+              Expanded(
+                child: SubscriptionInfoDetailView(subscriptionInfo: info),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('1KB / 1GB'), findsOneWidget);
+    expect(find.text(currentAppLocalizations.infiniteTime), findsNWidgets(2));
+  });
+
   testWidgets('hides expiry when both values do not fit', (tester) async {
     const trafficLabel = '1KB / 1GB';
 

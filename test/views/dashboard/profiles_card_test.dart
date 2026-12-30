@@ -197,9 +197,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a desktop card without a quota names where the profile is '
-      'from', (tester) async {
-    setUpProfiles([_profile(1)]);
+  testWidgets('no quota and invalid expiry show the source', (tester) async {
+    const info = SubscriptionInfo(expire: 1700000000000000);
+    setUpProfiles([_profile(1, info: info)]);
     await pumpDesktopCard(tester);
 
     expect(find.text('Local'), findsOneWidget);

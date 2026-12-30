@@ -884,8 +884,9 @@ void main() {
       });
     });
 
-    testWidgets('cancelling the download reports nothing', (tester) async {
-      final partial = '${home.path}/update/$asset';
+    testWidgets('cancelling clears the partial update', (tester) async {
+      final folder = Directory('${home.path}/update');
+      final partial = File('${folder.path}/$asset');
       final body = StreamController<Uint8List>();
       addTearDown(body.close);
       request.releaseDio.httpClientAdapter = _ReleaseAdapter(
@@ -894,15 +895,14 @@ void main() {
       );
 
       final container = await startUpdate(tester);
-      await settleUntil(tester, () => File(partial).existsSync());
+      await settleUntil(tester, partial.existsSync);
+      expect(partial.existsSync(), isTrue);
       container.read(updateActionProvider.notifier).cancelDownload();
-      await settleUntil(
-        tester,
-        () => container.read(appUpdateStateProvider) is UpdateIdle,
-      );
+      await settleUntil(tester, () => !folder.existsSync());
       await tester.pumpAndSettle();
 
       expect(container.read(appUpdateStateProvider), isA<UpdateIdle>());
+      expect(folder.existsSync(), isFalse);
       expect(shows('Update failed'), isFalse);
     });
   });

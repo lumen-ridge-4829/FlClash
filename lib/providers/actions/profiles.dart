@@ -1,5 +1,17 @@
 part of '../action.dart';
 
+class _ProfileRefresh {
+  _ProfileRefresh(this.profile, this.operation, this.apply);
+
+  final Profile profile;
+  final int operation;
+  bool apply;
+  late final Future<void> done;
+
+  bool matches(Profile? other) =>
+      other?.url == profile.url && other?.ageSecretKey == profile.ageSecretKey;
+}
+
 @Riverpod(keepAlive: true)
 class ProfilesAction extends _$ProfilesAction {
   CoreController get _core => ref.read(coreHandlerProvider);
@@ -123,32 +135,43 @@ class ProfilesAction extends _$ProfilesAction {
   }
 
   bool _updatingAll = false;
+  final _refreshes = <int, _ProfileRefresh>{};
 
-  /// All start at once, so a save can end any one while the rest download.
   Future<void> updateProfiles() async {
     if (_updatingAll) return;
     _updatingAll = true;
     final loading = loadingProvider(LoadingTag.profilesRefresh);
     ref.read(loading.notifier).start();
     final failures = <UpdatingMessage>[];
+    final pool = TaskPool(_maxManualDownloads);
+    Future<void> update(Profile profile) async {
+      if (!ref.mounted) return;
+      final latest = ref.read(profilesProvider).getProfile(profile.id);
+      if (latest == null || latest.lastUpdateDate != profile.lastUpdateDate) {
+        return;
+      }
+      try {
+        await updateProfile(profile);
+      } catch (error) {
+        failures.add(
+          UpdatingMessage(
+            label: latest.realLabel,
+            message: userFacingErrorMessage(error, currentAppLocalizations),
+          ),
+        );
+      }
+    }
+
     try {
       await Future.wait([
         for (final profile in ref.read(profilesProvider))
-          if (profile.type == ProfileType.url)
-            updateProfile(profile).catchError((Object e) {
-              failures.add(
-                UpdatingMessage(
-                  label: profile.realLabel,
-                  message: userFacingErrorMessage(e, currentAppLocalizations),
-                ),
-              );
-            }),
+          if (profile.type == ProfileType.url) pool.run(() => update(profile)),
       ]);
     } finally {
       _updatingAll = false;
-      unawaited(ref.read(loading.notifier).stop());
+      if (ref.mounted) unawaited(ref.read(loading.notifier).stop());
     }
-    dialogs.showFailures(failures);
+    if (ref.mounted) dialogs.showFailures(failures);
   }
 
   Future<void> saveProfile(Profile profile) {
@@ -169,47 +192,83 @@ class ProfilesAction extends _$ProfilesAction {
 
   Future<void> restoreFile(Profile profile) async {
     if (profile.type == ProfileType.url) {
-      await _refresh(profile, ifMissing: true);
+      await _refresh(profile, ifMissing: true, apply: false);
     }
   }
 
-  /// Null, nothing written, once [profile] is gone or reads from another URL.
-  Future<Profile?> _refresh(Profile profile, {bool ifMissing = false}) async {
+  /// [ifMissing] leaves a profile alone that has its config by now.
+  Future<void> updateProfile(Profile profile, {bool ifMissing = false}) =>
+      _refresh(profile, ifMissing: ifMissing, apply: true);
+
+  Future<void> _refresh(
+    Profile profile, {
+    required bool ifMissing,
+    required bool apply,
+  }) async {
+    if (ifMissing && await (await profile.file).exists()) return;
+    if (!ref.mounted) return;
+    final latest = ref.read(profilesProvider).getProfile(profile.id);
+    if (latest == null ||
+        latest.url != profile.url ||
+        latest.ageSecretKey != profile.ageSecretKey ||
+        (ifMissing && latest.lastUpdateDate != profile.lastUpdateDate)) {
+      return;
+    }
     final keys = ref.read(updatingKeysProvider.notifier);
-    final operation = keys.start(profile.updatingKey);
+    final active = _refreshes[profile.id];
+    if (active != null &&
+        active.matches(latest) &&
+        keys.isActive(profile.updatingKey, active.operation)) {
+      if (apply) active.apply = true;
+      return active.done;
+    }
+    final refresh = _ProfileRefresh(
+      latest,
+      keys.start(profile.updatingKey),
+      apply,
+    );
+    _refreshes[profile.id] = refresh;
+    refresh.done = _downloadRefresh(refresh, keys);
+    return refresh.done;
+  }
+
+  Future<void> _downloadRefresh(
+    _ProfileRefresh refresh,
+    UpdatingKeys keys,
+  ) async {
+    final profile = refresh.profile;
     bool isCurrent() =>
-        ref.read(profilesProvider).getProfile(profile.id)?.url == profile.url &&
-        keys.isActive(profile.updatingKey, operation);
+        ref.mounted &&
+        _refreshes[profile.id] == refresh &&
+        keys.isActive(profile.updatingKey, refresh.operation) &&
+        refresh.matches(ref.read(profilesProvider).getProfile(profile.id));
     try {
-      if (ifMissing && await (await profile.file).exists()) return null;
-      if (!isCurrent()) return null;
       final updated = await profile.refresh(
         validate: _validateProfile,
         accept: isCurrent,
       );
+      if (!ref.mounted) return;
       final latest = ref.read(profilesProvider).getProfile(profile.id);
       if (latest == null) {
         await clearEffect(profile.id);
-        return null;
+        return;
       }
-      if (updated == null) return null;
+      if (updated == null || !isCurrent()) return;
       final saved = latest.copyWith(
         label: latest.label.takeFirstValid([updated.label]),
         subscriptionInfo: updated.subscriptionInfo,
         lastUpdateDate: updated.lastUpdateDate,
       );
       ref.read(profilesProvider.notifier).put(saved);
-      return saved;
+      if (refresh.apply) _applyRefresh(saved);
     } finally {
-      keys.stop(profile.updatingKey, operation);
+      if (_refreshes[profile.id] == refresh) _refreshes.remove(profile.id);
+      if (ref.mounted) keys.stop(profile.updatingKey, refresh.operation);
     }
   }
 
-  /// [ifMissing] leaves a profile alone that has its config by now.
-  Future<void> updateProfile(Profile profile, {bool ifMissing = false}) async {
-    final newProfile = await _refresh(profile, ifMissing: ifMissing);
-    if (newProfile == null) return;
-    if (profile.id == ref.read(currentProfileIdProvider)) {
+  void _applyRefresh(Profile newProfile) {
+    if (newProfile.id == ref.read(currentProfileIdProvider)) {
       ref
           .read(setupActionProvider.notifier)
           .applyProfileDebounce(silence: true);

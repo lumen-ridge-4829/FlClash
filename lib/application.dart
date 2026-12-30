@@ -57,8 +57,38 @@ class Application extends ConsumerStatefulWidget {
   ConsumerState<Application> createState() => ApplicationState();
 }
 
+class ResourceUpdateTimer {
+  ResourceUpdateTimer({required this.update, required this.mounted}) {
+    _schedule();
+  }
+
+  final Future<void> Function() update;
+  final bool Function() mounted;
+  Timer? _timer;
+
+  void _schedule() {
+    _timer = Timer(const Duration(minutes: 20), () async {
+      try {
+        await update();
+      } catch (error) {
+        commonPrint.log(
+          'scheduled auto update: ${compactError(error)}',
+          logLevel: LogLevel.warning,
+        );
+      } finally {
+        if (_timer != null && mounted()) _schedule();
+      }
+    });
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+  }
+}
+
 class ApplicationState extends ConsumerState<Application> {
-  Timer? _autoUpdateProfilesTaskTimer;
+  ResourceUpdateTimer? _resourceUpdates;
   bool _preHasVpn = false;
   // Windows can only watch SIGINT and SIGHUP.
   final _terminateSignals = system.isDesktop && !system.isWindows
@@ -75,7 +105,11 @@ class ApplicationState extends ConsumerState<Application> {
       } else {
         exit(0);
       }
-      _autoUpdateProfilesTask();
+      if (!mounted) return;
+      _resourceUpdates = ResourceUpdateTimer(
+        update: () => ref.read(resourcesActionProvider.notifier).autoUpdate(),
+        mounted: () => mounted,
+      );
       _initLink();
       if (!developerBuild) {
         unawaited(app?.initShortcuts());
@@ -109,16 +143,6 @@ class ApplicationState extends ConsumerState<Application> {
       unawaited(
         ref.read(profilesActionProvider.notifier).addProfileFromLink(url),
       );
-    });
-  }
-
-  void _autoUpdateProfilesTask() {
-    _autoUpdateProfilesTaskTimer = Timer(const Duration(minutes: 20), () async {
-      await ref.read(resourcesActionProvider.notifier).autoUpdate();
-      if (!mounted) {
-        return;
-      }
-      _autoUpdateProfilesTask();
     });
   }
 
@@ -209,7 +233,7 @@ class ApplicationState extends ConsumerState<Application> {
   @override
   void dispose() {
     linkManager.destroy();
-    _autoUpdateProfilesTaskTimer?.cancel();
+    _resourceUpdates?.cancel();
     super.dispose();
   }
 }

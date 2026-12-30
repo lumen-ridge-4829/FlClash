@@ -67,6 +67,7 @@ void main() {
 
       test('is inside the home directory and gone afterwards', () async {
         final profile = Profile.normal(label: 'p');
+        final target = await profile.file;
         String? handed;
 
         await profile.saveFile(
@@ -79,11 +80,14 @@ void main() {
         );
 
         expect(isWithin(home.path, handed!), isTrue);
+        expect(File(handed!).parent.path, target.parent.path);
         expect(File(handed!).existsSync(), isFalse);
       });
 
       test('is removed when the Core rejects it', () async {
         final profile = Profile.normal(label: 'p');
+        final target = await profile.file;
+        await target.safeWriteAsString('previous');
         String? handed;
 
         await expectLater(
@@ -98,10 +102,40 @@ void main() {
         );
 
         expect(File(handed!).existsSync(), isFalse);
+        expect(await target.readAsString(), 'previous');
+      });
+
+      test('a failed rename removes the temporary sibling', () async {
+        final profile = Profile.normal();
+        final target = await profile.file;
+        final held = File('${target.path}/kept');
+        await held.safeWriteAsString('kept');
+        await expectLater(
+          profile.saveFile(utf8.encode('new'), validate: (_, _) async => null),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await held.readAsString(), 'kept');
+        expect(await target.parent.list().length, 1);
+      });
+
+      test('publishes the rewritten file only after validation', () async {
+        final profile = Profile.normal();
+        final target = await profile.file;
+        await target.safeWriteAsString('old');
+        await profile.saveFile(
+          utf8.encode('encrypted'),
+          validate: (path, _) async {
+            await File(path).writeAsString('plain');
+            expect(await target.readAsString(), 'old');
+            return null;
+          },
+        );
+        expect(await target.readAsString(), 'plain');
+        expect(await target.parent.list().length, 1);
       });
     });
 
-    test('copies validated bytes and stamps the update time', () async {
+    test('publishes validated bytes and stamps the update time', () async {
       final profile = Profile.normal(label: 'p');
       final bytes = Uint8List.fromList(utf8.encode('proxies: []'));
 
@@ -172,6 +206,94 @@ void main() {
         });
       });
     }
+
+    void answerBytes(List<int> bytes, {int? length}) {
+      server.listen((socket) {
+        socket.listen((_) {
+          socket.write(
+            'HTTP/1.1 200 OK\r\nContent-Length: ${length ?? bytes.length}\r\n'
+            'Connection: close\r\n\r\n',
+          );
+          socket.add(bytes);
+          socket.close();
+        });
+      });
+    }
+
+    for (final codec in [gzip, zlib]) {
+      test(
+        'validates the full unlabeled ${codec.runtimeType} download',
+        () async {
+          final bytes = utf8.encode('proxies: []\n${'# comment\n' * 10000}');
+          answerBytes(codec.encode(bytes));
+          final profile = Profile.normal(
+            url: 'http://127.0.0.1:${server.port}/sub',
+          );
+          final target = await profile.file;
+          await target.safeWriteAsString('old');
+          await profile.update(
+            validate: (path, _) async {
+              expect(await File(path).readAsBytes(), bytes);
+              expect(await target.readAsString(), 'old');
+              return null;
+            },
+          );
+          expect(await target.readAsBytes(), bytes);
+          expect(
+            await target.parent
+                .list()
+                .where((entry) => entry.path.startsWith('${target.path}.'))
+                .isEmpty,
+            isTrue,
+          );
+        },
+      );
+    }
+
+    test('a false gzip prefix gives the original file to validation', () async {
+      final bytes = [0x1f, 0x8b, 1, 2, 3];
+      answerBytes(bytes);
+      final profile = Profile.normal(
+        url: 'http://127.0.0.1:${server.port}/sub',
+      );
+      await profile.update(
+        validate: (path, _) async {
+          expect(await File(path).readAsBytes(), bytes);
+          return null;
+        },
+      );
+    });
+
+    test(
+      'a truncated download preserves the old file and skips validation',
+      () async {
+        answerBytes([1, 2], length: 20);
+        final profile = Profile.normal(
+          url: 'http://127.0.0.1:${server.port}/sub',
+        );
+        final target = await profile.file;
+        await target.safeWriteAsString('old');
+        var validated = false;
+        await expectLater(
+          profile.update(
+            validate: (_, _) async {
+              validated = true;
+              return null;
+            },
+          ),
+          throwsA(isA<Exception>()),
+        );
+        expect(validated, isFalse);
+        expect(await target.readAsString(), 'old');
+        expect(
+          await target.parent
+              .list()
+              .where((entry) => entry.path.startsWith('${target.path}.'))
+              .isEmpty,
+          isTrue,
+        );
+      },
+    );
 
     test('takes the first of repeated Content-Disposition and '
         'subscription-userinfo headers', () async {

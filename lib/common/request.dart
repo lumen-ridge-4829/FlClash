@@ -15,7 +15,7 @@ import 'package:fl_clash/common/release_version.dart';
 import 'package:fl_clash/common/string.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/plugins/app.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:path/path.dart' show join;
 
 class Request {
@@ -65,35 +65,74 @@ class Request {
 
   String _findProxy(Uri uri) => _proxyFor?.call(uri) ?? 'DIRECT';
 
-  Future<Response<T>> _download<T>(String url, ResponseType responseType) {
+  Future<Response<T>> _download<T extends Object>(
+    String url,
+    ResponseType responseType, {
+    Future<void> Function(T)? consume,
+  }) async {
     final target = downloadTarget(url);
     final cancelToken = CancelToken();
-    return _clashDio
-        .getUri<T>(
-          target.uri,
-          options: Options(responseType: responseType, headers: target.headers),
-          cancelToken: cancelToken,
-          onReceiveProgress: (received, total) {
-            if (received > maxSubscriptionDownloadBytes ||
-                total > maxSubscriptionDownloadBytes) {
-              cancelToken.cancel('response exceeds download size limit');
-            }
-          },
-        )
-        .timeout(
-          downloadTimeoutDuration,
-          onTimeout: () {
-            cancelToken.cancel();
-            throw DioException.receiveTimeout(
-              timeout: downloadTimeoutDuration,
-              requestOptions: RequestOptions(path: url),
-            );
-          },
+    final deadline = Timer(downloadTimeoutDuration, cancelToken.cancel);
+    try {
+      final response = await _clashDio.getUri<T>(
+        target.uri,
+        options: Options(
+          responseType: responseType,
+          headers: target.headers,
+          receiveDataWhenStatusError: responseType != ResponseType.stream,
+        ),
+        cancelToken: cancelToken,
+        onReceiveProgress: (received, total) {
+          if (received > maxSubscriptionDownloadBytes ||
+              total > maxSubscriptionDownloadBytes) {
+            cancelToken.cancel('response exceeds download size limit');
+          }
+        },
+      );
+      if (consume != null) await consume(response.data!);
+      if (cancelToken.cancelError case final error?) throw error;
+      return response;
+    } catch (error) {
+      if (!deadline.isActive) {
+        throw DioException.receiveTimeout(
+          timeout: downloadTimeoutDuration,
+          requestOptions: RequestOptions(path: url),
         );
+      }
+      if (!cancelToken.isCancelled) cancelToken.cancel();
+      rethrow;
+    } finally {
+      deadline.cancel();
+    }
   }
 
   Future<Response<Uint8List>> getFileResponseForUrl(String url) async =>
       _download<Uint8List>(url, ResponseType.bytes);
+
+  Future<Headers> downloadSubscription(String url, File staged) async {
+    final response = await _download<ResponseBody>(
+      url,
+      ResponseType.stream,
+      consume: (body) async {
+        final output = await staged.open(mode: FileMode.write);
+        try {
+          await for (final chunk in body.stream) {
+            await output.writeFrom(chunk);
+          }
+        } finally {
+          await output.close();
+        }
+      },
+    );
+    final header = await staged
+        .openRead(0, 2)
+        .expand((bytes) => bytes)
+        .toList();
+    if (_unlabeledCodec(header) case final codec?) {
+      await compute(_inflateFile, (path: staged.path, codec: codec));
+    }
+    return response.headers;
+  }
 
   Future<Response<String>> getTextResponseForUrl(String url) async {
     try {
@@ -352,19 +391,18 @@ final class _DecompressionOverflow implements Exception {
 }
 
 final class _BoundedBytesSink implements Sink<List<int>> {
-  _BoundedBytesSink(this.maxBytes);
+  _BoundedBytesSink(this._write);
 
-  final int maxBytes;
-  final BytesBuilder _builder = BytesBuilder(copy: false);
-
-  Uint8List takeBytes() => _builder.takeBytes();
+  final void Function(List<int>) _write;
+  int _length = 0;
 
   @override
   void add(List<int> data) {
-    if (_builder.length + data.length > maxBytes) {
+    _length += data.length;
+    if (_length > maxSubscriptionDownloadBytes) {
       throw const _DecompressionOverflow();
     }
-    _builder.add(data);
+    _write(data);
   }
 
   @override
@@ -373,21 +411,58 @@ final class _BoundedBytesSink implements Sink<List<int>> {
 
 /// Some subscription servers send a gzip or zlib body without saying so in
 /// Content-Encoding, which is the only signal dart:io decompresses on.
+Codec<List<int>, List<int>>? _unlabeledCodec(List<int> bytes) =>
+    switch (bytes) {
+      [0x1f, 0x8b, ...] => gzip,
+      [0x78, final flags, ...] when (0x78 << 8 | flags) % 31 == 0 => zlib,
+      _ => null,
+    };
+
+void _inflateFile(({String path, Codec<List<int>, List<int>> codec}) input) {
+  final inflated = File('${input.path}.inflated');
+  try {
+    final source = File(input.path).openSync();
+    try {
+      final output = inflated.openSync(mode: FileMode.write);
+      try {
+        final decoder = input.codec.decoder.startChunkedConversion(
+          _BoundedBytesSink(output.writeFromSync),
+        );
+        final buffer = Uint8List(64 * 1024);
+        for (;;) {
+          final count = source.readIntoSync(buffer);
+          if (count == 0) break;
+          decoder.add(Uint8List.sublistView(buffer, 0, count));
+        }
+        decoder.close();
+      } finally {
+        output.closeSync();
+      }
+    } finally {
+      source.closeSync();
+    }
+    inflated.renameSync(input.path);
+  } on _DecompressionOverflow {
+    throw const FormatException('Decompressed payload is too large');
+  } on FormatException {
+    // A plain file can have the same prefix. Let the Core read the original.
+    return;
+  } finally {
+    if (inflated.existsSync()) inflated.deleteSync();
+  }
+}
+
 Uint8List decompressUnlabeled(Uint8List bytes) {
-  final codec = switch (bytes) {
-    [0x1f, 0x8b, ...] => gzip,
-    [0x78, final flags, ...] when (0x78 << 8 | flags) % 31 == 0 => zlib,
-    _ => null,
-  };
+  final codec = _unlabeledCodec(bytes);
   if (codec == null) {
     return bytes;
   }
-  final sink = _BoundedBytesSink(maxSubscriptionDownloadBytes);
+  final builder = BytesBuilder(copy: false);
   try {
-    codec.decoder.startChunkedConversion(sink)
+    codec.decoder.startChunkedConversion(_BoundedBytesSink(builder.add))
       ..add(bytes)
       ..close();
-    return sink.takeBytes();
+    return builder.takeBytes();
   } on _DecompressionOverflow {
     throw const FormatException('Decompressed payload is too large');
   } on FormatException {
