@@ -166,6 +166,7 @@ class ShareLinkEdit {
         if (links[index].isEmpty) proxy.name,
       for (final line in lines) ?line.kept?.name,
     };
+    final nextSuffix = <String, int>{};
     final edited = <CustomProxy>[];
     for (final line in lines) {
       final kept = line.kept;
@@ -176,7 +177,7 @@ class ShareLinkEdit {
       for (final definition in decoded[line.line] ?? const []) {
         final base = linkProxyName(definition);
         final replaced = taken.contains(base) ? null : dropped.remove(base);
-        final name = freeProxyName(base, taken);
+        final name = freeProxyName(base, taken, nextSuffix: nextSuffix);
         final named = <String, dynamic>{...definition, 'name': name};
         final proxy = CustomProxy.fromDefinition(
           replaced == null
@@ -230,12 +231,19 @@ String linkProxyName(Map<String, dynamic> definition) {
 String _numberedName(String base, int index) =>
     '$base-${index.toString().padLeft(2, '0')}';
 
-String freeProxyName(String base, Set<String> taken) {
-  var name = base;
-  for (var index = 1; !taken.add(name); index++) {
-    name = _numberedName(base, index);
+String freeProxyName(
+  String base,
+  Set<String> taken, {
+  Map<String, int>? nextSuffix,
+}) {
+  if (taken.add(base)) return base;
+  for (var index = nextSuffix?[base] ?? 1; ; index++) {
+    final name = _numberedName(base, index);
+    if (taken.add(name)) {
+      nextSuffix?[base] = index + 1;
+      return name;
+    }
   }
-  return name;
 }
 
 final _numberSuffix = RegExp(r'-\d{2,}$');
