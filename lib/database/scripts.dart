@@ -23,6 +23,9 @@ class Scripts extends Table {
 class ScriptsDao extends DatabaseAccessor<Database> with _$ScriptsDaoMixin {
   ScriptsDao(super.attachedDatabase);
 
+  Stream<int> remoteIds() =>
+      scripts._remoteIds(scripts.id, scripts.url, scripts.order);
+
   Selectable<Script> query() {
     return scripts.readable(
       (row) => row.toScript(),

@@ -105,6 +105,20 @@ class IconSets extends Table {
 class IconSetsDao extends DatabaseAccessor<Database> with _$IconSetsDaoMixin {
   IconSetsDao(super.attachedDatabase);
 
+  Stream<int> dueIds(DateTime Function() cutoff) => iconSets._remoteIds(
+    iconSets.id,
+    iconSets.url,
+    iconSets.order,
+    where: () =>
+        iconSets.lastUpdateTime.isNull() |
+        iconSets.lastUpdateTime.isSmallerOrEqualValue(cutoff()),
+  );
+
+  Selectable<IconSet> get(int id) => iconSets.readable(
+    (row) => row.toIconSet(),
+    where: (t) => t.id.equals(id),
+  );
+
   Selectable<IconSet> query() {
     return iconSets.readable(
       (row) => row.toIconSet(),
