@@ -348,26 +348,49 @@ class RulesDao extends DatabaseAccessor<Database> with _$RulesDaoMixin {
             t.ruleAction.equalsValue(RuleAction.RULE_SET) &
             t.ruleProvider.equals(oldName),
       );
-    var renamed = await stmt.write(
+    final direct = await stmt.write(
       RulesCompanion(ruleProvider: Value(newName)),
     );
-    final nesting =
-        await (rules.select()..where(
-              (t) => t.profileId.isIn(profileIds) & _nestingRuleSet(t, oldName),
-            ))
-            .get();
-    for (final row in nesting) {
-      final rule = row.toRule();
+    final nesting = selectOnly(rules)
+      ..addColumns([rules.id, rules.ruleAction, rules.content])
+      ..where(
+        rules.profileId.isIn(profileIds) & _nestingRuleSet(rules, oldName),
+      );
+    final names = {oldName: newName};
+    final changes = <Rule>[];
+    var matched = 0;
+    for (final row in await nesting.get()) {
+      final rule = Rule(
+        id: row.read(rules.id)!,
+        ruleAction: row.readWithConverter(rules.ruleAction)!,
+        content: row.read(rules.content),
+      );
       if (!rule.ruleSets.contains(oldName)) {
         continue;
       }
-      final next = rule.renamedRuleSets({oldName: newName});
-      await (rules.update()..where((t) => t.id.equals(row.id))).write(
-        RulesCompanion(content: Value(next.content)),
-      );
-      renamed++;
+      matched++;
+      final next = rule.renamedRuleSets(names);
+      if (next.content != rule.content) {
+        changes.add(next);
+      }
     }
-    return renamed;
+    if (changes.isEmpty) {
+      // Same-name updates still count and invalidate watchers.
+      if (matched > 0) {
+        notifyUpdates({TableUpdate.onTable(rules, kind: UpdateKind.update)});
+      }
+      return direct + matched;
+    }
+    await batch((b) {
+      for (final rule in changes) {
+        b.update(
+          rules,
+          RulesCompanion(content: Value(rule.content)),
+          where: (t) => t.id.equals(rule.id),
+        );
+      }
+    });
+    return direct + matched;
   }
 
   /// A superset of the logic rules nesting [name], narrowed in Dart.
