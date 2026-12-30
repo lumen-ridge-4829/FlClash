@@ -8,9 +8,7 @@ class IconSetsAction extends _$IconSetsAction {
   void build() {}
 
   Future<IconSet?> importUrl(String url, {String name = ''}) async {
-    final existing = (await database.iconSetsDao.query().get())
-        .where((item) => item.url == url)
-        .firstOrNull;
+    final existing = await database.iconSetsDao.findByUrl(url);
     final content = await _download(url);
     if (existing != null) {
       return database.iconSetsDao.change(
