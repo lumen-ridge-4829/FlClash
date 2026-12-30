@@ -17,27 +17,52 @@ final _valueTypedPattern = RegExp(
 );
 final _wordBeforeCaret = RegExp(r'[\w-]*$');
 
+typedef _ScopeKey = ({int line, int column, int indent, bool startsItem});
+
 class ClashCompletionSource {
   final YamlSchema root;
 
   ClashCompletionSource(this.root);
 
-  int _version = -1;
-  YamlDocumentLines? _lines;
+  ({int version, _ScopeKey key, YamlMappingScope? scope})? _lastScope;
   int _namesVersion = -1;
   _DocumentNames? _names;
 
-  YamlDocumentLines _linesOf(CodeForgeCompletionRequest request) {
-    if (_version != request.version || _lines == null) {
-      _version = request.version;
-      _lines = YamlDocumentLines(request.lines);
+  bool _onlyCaretLineChanged(CodeForgeCompletionRequest request, int version) {
+    if (version >= request.version) return false;
+    // A merged edit can hide a newline inserted and then removed.
+    for (var since = version; since < request.version; since++) {
+      final edit = request.linesEditedSince(since);
+      if (edit != (line: request.line, removed: 0, inserted: 0)) {
+        return false;
+      }
     }
-    return _lines!;
+    return true;
+  }
+
+  YamlMappingScope? _scopeOf(
+    CodeForgeCompletionRequest request,
+    _ScopeKey key,
+  ) {
+    final last = _lastScope;
+    final scope =
+        last != null &&
+            last.key == key &&
+            _onlyCaretLineChanged(request, last.version)
+        ? last.scope
+        : YamlDocumentLines(request.lines).mappingScope(
+            key.line,
+            key.column,
+            startsItem: key.startsItem,
+            itemIndent: key.indent,
+          );
+    _lastScope = (version: request.version, key: key, scope: scope);
+    return scope;
   }
 
   _DocumentNames _namesOf(CodeForgeCompletionRequest request) {
     final names = _names;
-    if (names != null && _namesVersion != request.version) {
+    if (names != null && _namesVersion < request.version) {
       final edit = request.linesEditedSince(_namesVersion);
       if (edit != null && names.follow(edit, request.lines)) {
         _namesVersion = request.version;
@@ -45,7 +70,7 @@ class ClashCompletionSource {
     }
     if (_namesVersion != request.version || _names == null) {
       _namesVersion = request.version;
-      _names = _DocumentNames(_linesOf(request).lines);
+      _names = _DocumentNames(request.lines);
     }
     return _names!;
   }
@@ -53,6 +78,7 @@ class ClashCompletionSource {
   CodeForgeCompletion? call(CodeForgeCompletionRequest request) {
     final before = request.textBeforeCaret;
     if (before.contains(' #') || before.trimLeft().startsWith('#')) {
+      _lastScope = null;
       return null;
     }
     final match = _caretLinePattern.firstMatch(before)!;
@@ -60,13 +86,12 @@ class ClashCompletionSource {
     final startsItem = match[2] != null;
     final typed = match[3]!;
     final column = indent + (match[2]?.length ?? 0);
-    final lines = _linesOf(request);
-    final scope = lines.mappingScope(
-      request.line,
-      column,
+    final scope = _scopeOf(request, (
+      line: request.line,
+      column: column,
       startsItem: startsItem,
-      itemIndent: indent,
-    );
+      indent: indent,
+    ));
     final node = scope == null ? null : _resolve(scope.path);
     if (node == null) {
       return _words(request, before);
