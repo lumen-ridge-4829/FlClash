@@ -19,14 +19,14 @@ import '../helpers/core_mocks.dart';
 
 final _slot = DateTime(2026, 3, 1, 23, 45);
 
-UsageBatch _batch(int id, {int up = 1}) => UsageBatch(
+UsageBatch _batch(int id, {int up = 1, String? host}) => UsageBatch(
   id: id,
   entries: [
     UsageEntry(
       slot: _slot.millisecondsSinceEpoch,
       app: 'browser',
       domain: 'example.com',
-      host: 'a.example.com',
+      host: host ?? 'a.example.com',
       node: 'HK',
       direct: false,
       up: up,
@@ -343,7 +343,7 @@ void main() {
         'WHEN NEW.up = 3 BEGIN SELECT RAISE(ABORT, \'no room\'); END',
       );
       for (var id = 1; id <= 3; id++) {
-        service.keep(_batch(id, up: id));
+        service.keep(_batch(id, up: id, host: 'h$id.example.com'));
       }
 
       await action().collect();
@@ -360,7 +360,7 @@ void main() {
         'WHEN NEW.up = $failing BEGIN SELECT RAISE(ABORT, \'no room\'); END',
       );
       for (var id = 1; id <= failing + 1; id++) {
-        service.keep(_batch(id, up: id));
+        service.keep(_batch(id, up: id, host: 'h$id.example.com'));
       }
 
       await action().collect();
@@ -375,6 +375,7 @@ void main() {
     for (final dropped in [
       0,
       1,
+      5,
       usageFilesPerStore - 1,
       usageFilesPerStore + 1,
     ]) {
@@ -391,7 +392,13 @@ void main() {
         service
           ..failingDrop = null
           ..keep(_batch(count + 1, up: count + 1));
-        await action().collect();
+        container.read(coreStatusProvider.notifier).value =
+            CoreStatus.disconnected;
+        await action().storeKept();
+        expect(service.kept, hasLength(count + 1 - dropped));
+        container.read(coreStatusProvider.notifier).value =
+            CoreStatus.connected;
+        await action().storeKept();
 
         expect(await stored(), (count + 1) * (count + 2) ~/ 2);
         expect(service.kept, isEmpty);

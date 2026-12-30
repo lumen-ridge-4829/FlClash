@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:fl_clash/common/common.dart';
@@ -13,8 +14,7 @@ part 'generated/usage.g.dart';
 
 const usageHostsPerDay = 1000;
 
-/// A slice is about 4 ms of statements built on the UI isolate; a batch of
-/// tens of thousands of entries is stored a slice at a time.
+/// Bound the work on the UI isolate even when many samples share a key.
 const usageIngestSlice = 200;
 
 /// Concord's `CORE_NAME`, the app of the connections the Core opens itself.
@@ -48,6 +48,16 @@ class UsageSample {
 }
 
 typedef UsageStored = ({int id, List<UsageSample> samples});
+
+class _UsageBytes {
+  int up = 0;
+  int down = 0;
+
+  void add(UsageSample sample) {
+    up += sample.up;
+    down += sample.down;
+  }
+}
 
 class UsageSum {
   const UsageSum({
@@ -179,72 +189,92 @@ class UsageDatabase extends _$UsageDatabase {
     return transaction(() async {
       final stored = await _mark(_batchMark);
       final seen = batches.indexWhere((batch) => batch.id == stored);
-      final added = batches
-          .skip(seen + 1)
-          .where((batch) => batch.samples.isNotEmpty)
-          .toList();
-      if (added.isEmpty) {
-        return;
-      }
+      final hours = <(int, int, bool), _UsageBytes>{};
+      final records =
+          <(int, String, String, String, String, bool), _UsageBytes>{};
+      int? last;
       int? earliest;
       var latest = 0;
-      for (final batch in added) {
-        final samples = batch.samples;
-        for (var from = 0; from < samples.length; from += usageIngestSlice) {
-          final slice = samples.skip(from).take(usageIngestSlice);
-          await this.batch((writes) {
-            for (final sample in slice) {
-              final day = _add(writes, sample);
-              earliest = min(earliest ?? day, day);
-              latest = max(latest, day);
-            }
-          });
+      DateTime? slot;
+      late int day;
+      late int hour;
+      var count = 0;
+      for (final batch in batches.skip(seen + 1)) {
+        if (batch.samples.isEmpty) continue;
+        last = batch.id;
+        for (final sample in batch.samples) {
+          if (count == usageIngestSlice) {
+            await Future<void>.delayed(Duration.zero);
+            count = 0;
+          }
+          count++;
+          if (slot != sample.slot) {
+            slot = sample.slot;
+            final time = slot.toLocal();
+            day = usageDay(time);
+            hour = time.hour;
+            earliest = min(earliest ?? day, day);
+            latest = max(latest, day);
+          }
+          final hourKey = (day, hour, sample.direct);
+          final record = (
+            day,
+            sample.app,
+            sample.domain,
+            sample.host,
+            sample.direct ? 'DIRECT' : sample.node,
+            sample.direct,
+          );
+          hours.putIfAbsent(hourKey, _UsageBytes.new).add(sample);
+          records.putIfAbsent(record, _UsageBytes.new).add(sample);
         }
       }
-      await _setMark(_batchMark, added.last.id);
+      if (last == null) return;
+
+      for (final slice in hours.entries.slices(usageIngestSlice)) {
+        await batch((writes) {
+          for (final entry in slice) {
+            final (day, hour, direct) = entry.key;
+            writes.customStatement(
+              'INSERT INTO usage_hours (day, hour, direct, up, down) '
+              'VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, hour, direct) '
+              'DO UPDATE SET up = up + excluded.up, down = down + excluded.down',
+              [day, hour, direct ? 1 : 0, entry.value.up, entry.value.down],
+            );
+          }
+        });
+      }
+      for (final slice in records.entries.slices(usageIngestSlice)) {
+        await batch((writes) {
+          for (final entry in slice) {
+            final (day, app, domain, host, node, direct) = entry.key;
+            writes.customStatement(
+              'INSERT INTO usage_records '
+              '(day, app, domain, host, node, direct, up, down) '
+              'VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
+              'ON CONFLICT (day, app, domain, host, node, direct) '
+              'DO UPDATE SET up = up + excluded.up, down = down + excluded.down',
+              [
+                day,
+                app,
+                domain,
+                host,
+                node,
+                direct ? 1 : 0,
+                entry.value.up,
+                entry.value.down,
+              ],
+            );
+          }
+        });
+      }
+      notifyUpdates({
+        TableUpdate.onTable(usageHours, kind: UpdateKind.insert),
+        TableUpdate.onTable(usageRecords, kind: UpdateKind.insert),
+      });
+      await _setMark(_batchMark, last);
       await _closeDaysBefore(latest, earliest: earliest!);
     });
-  }
-
-  int _add(Batch writes, UsageSample sample) {
-    final time = sample.slot.toLocal();
-    final day = usageDay(time);
-    final up = Constant(sample.up);
-    final down = Constant(sample.down);
-    writes.insert(
-      usageHours,
-      UsageHoursCompanion.insert(
-        day: day,
-        hour: time.hour,
-        direct: sample.direct,
-        up: sample.up,
-        down: sample.down,
-      ),
-      onConflict: DoUpdate<$UsageHoursTable, UsageHourRow>(
-        (old) =>
-            UsageHoursCompanion.custom(up: old.up + up, down: old.down + down),
-      ),
-    );
-    writes.insert(
-      usageRecords,
-      UsageRecordsCompanion.insert(
-        day: day,
-        app: sample.app,
-        domain: sample.domain,
-        host: sample.host,
-        node: sample.direct ? 'DIRECT' : sample.node,
-        direct: sample.direct,
-        up: sample.up,
-        down: sample.down,
-      ),
-      onConflict: DoUpdate<$UsageRecordsTable, UsageRecordRow>(
-        (old) => UsageRecordsCompanion.custom(
-          up: old.up + up,
-          down: old.down + down,
-        ),
-      ),
-    );
-    return day;
   }
 
   Future<bool> recorded() async =>
