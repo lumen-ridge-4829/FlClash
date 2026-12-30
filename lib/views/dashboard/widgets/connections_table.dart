@@ -46,6 +46,8 @@ double connectionsTableMinHeight(DashboardDensity density, double scale) =>
     connectionsTableTop(density, scale) +
     (_headerHeight + _rowHeightOf(density) * _minRows) * scale;
 
+const _emptyConnections = (active: <TrackerInfo>[], tcpCount: 0, udpCount: 0);
+
 /// Polls the live connections while the dashboard is shown: the whole list
 /// while its table is open, only the count otherwise.
 mixin ConnectionsPolling<T extends ConsumerStatefulWidget>
@@ -55,9 +57,7 @@ mixin ConnectionsPolling<T extends ConsumerStatefulWidget>
         ActivePollingMixin<T>,
         RouteMotionHoldMixin<T> {
   final connectionCount = ValueNotifier(0);
-  List<TrackerInfo> connections = const [];
-  var tcpCount = 0;
-  var udpCount = 0;
+  ActiveSnapshot connections = _emptyConnections;
 
   bool get pollsConnections;
 
@@ -66,37 +66,27 @@ mixin ConnectionsPolling<T extends ConsumerStatefulWidget>
 
   @override
   void dispose() {
+    connections = _emptyConnections;
     connectionCount.dispose();
     super.dispose();
   }
 
   @override
   Future<void> poll(PollGuard _) async {
-    if (ref.read(coreStatusProvider) != CoreStatus.connected) {
-      connectionCount.value = 0;
+    final connected = ref.read(coreStatusProvider) == CoreStatus.connected;
+    if (!connected || pollsConnections) {
+      if (connected) pollConnections(ref);
+      final snapshot = connected
+          ? ref.read(requestsProvider).activeTableSnapshot(_maxFeedRows)
+          : _emptyConnections;
       updateWhenRouteSettled(() {
-        if (connections.isEmpty) return;
-        setState(() {
-          connections = const [];
-          tcpCount = 0;
-          udpCount = 0;
-        });
-      });
-      return;
-    }
-    if (pollsConnections) {
-      pollConnections(ref);
-      final snapshot = ref.read(requestsProvider).activeSnapshot();
-      updateWhenRouteSettled(() {
-        if (snapshot.active.isEmpty && connections.isEmpty) return;
-        setState(() {
-          connections = snapshot.active;
-          tcpCount = snapshot.tcpCount;
-          udpCount = snapshot.udpCount;
-        });
+        if (snapshot.active.isEmpty && connections.active.isEmpty) return;
+        setState(() => connections = snapshot);
       });
     }
-    connectionCount.value = ref.read(connectionBookProvider).count;
+    connectionCount.value = connected
+        ? ref.read(connectionBookProvider).count
+        : 0;
   }
 }
 
@@ -242,7 +232,7 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
     setState(() {
       _feed = feed;
       if (feed != DashboardFeed.connections) {
-        connections = const [];
+        connections = _emptyConnections;
       }
       _takeSnapshot();
     });
@@ -324,14 +314,14 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
                   spacing: 8,
                   children: [
                     if (_feed == DashboardFeed.connections &&
-                        connections.isNotEmpty &&
+                        connections.active.isNotEmpty &&
                         constraints.maxWidth >= _midTableWidth) ...[
                       DashboardChip(
-                        label: 'TCP $tcpCount',
+                        label: 'TCP ${connections.tcpCount}',
                         tone: DashboardChipTone.idle,
                       ),
                       DashboardChip(
-                        label: 'UDP $udpCount',
+                        label: 'UDP ${connections.udpCount}',
                         tone: DashboardChipTone.idle,
                       ),
                     ],
@@ -346,22 +336,21 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
               DashboardFeed.connections => _Table<TrackerInfo>(
                 key: const ValueKey(DashboardFeed.connections),
                 tableId: 'dashboard.connections',
-                items: connections,
+                items: (_) => connections.active,
                 rowHeight: rowHeight,
                 columnsOf: (width) => _connectionColumns(context, width),
               ),
               DashboardFeed.requests => _Table<TrackerInfo>(
                 key: const ValueKey(DashboardFeed.requests),
                 tableId: 'dashboard.requests',
-                items: _requests,
-                allItems: _allRequestItems,
+                items: (sort) => sort == null ? _requests : _allRequestItems(),
                 rowHeight: rowHeight,
                 columnsOf: (_) => _requestColumns(context),
               ),
               DashboardFeed.dns => _Table<DnsQuery>(
                 key: const ValueKey(DashboardFeed.dns),
                 tableId: 'dashboard.dns',
-                items: _queries,
+                items: (_) => _queries,
                 rowHeight: rowHeight,
                 columnsOf: (_) => _dnsColumns(context),
               ),
@@ -437,14 +426,14 @@ class _Table<T> extends ConsumerStatefulWidget {
     super.key,
     required this.tableId,
     required this.items,
-    this.allItems,
     required this.rowHeight,
     required this.columnsOf,
   });
 
   final String tableId;
-  final List<T> items;
-  final List<T> Function()? allItems;
+  // A disposed table can still be reachable through scroll semantics.
+  // Leave the full snapshot with the polling card, which releases it.
+  final List<T> Function(RecordSort? sort) items;
   final double rowHeight;
   final List<RecordColumn<T>> Function(double width) columnsOf;
 
@@ -454,11 +443,17 @@ class _Table<T> extends ConsumerStatefulWidget {
 
 class _TableState<T> extends ConsumerState<_Table<T>>
     with TableColumnWidthsMixin<_Table<T>> {
-  final _sorter = RecordSorter<T>();
+  final _sorter = RecordSorter<T>(limit: _maxFeedRows);
   RecordSort? _sort;
 
   @override
   String get tableId => widget.tableId;
+
+  @override
+  void dispose() {
+    _sorter.clear();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -472,11 +467,16 @@ class _TableState<T> extends ConsumerState<_Table<T>>
           constraints.maxWidth,
           columnWidths,
         );
-        final source = _sort == null ? null : widget.allItems?.call();
-        final sorted = _sorter.sort(source ?? widget.items, columns, _sort);
-        final items = sorted.length > _maxFeedRows
-            ? sorted.sublist(0, _maxFeedRows)
-            : sorted;
+        final rows = widget.items(_sort);
+        final items = _sorter.sort(
+          rows,
+          columns,
+          _sort,
+          orderKey: switch ((_sort?.columnId, rows)) {
+            ('target', FrozenConnections(:final detailsKey)) => detailsKey,
+            _ => null,
+          },
+        );
         final headerHeight =
             _headerHeight * DashboardDensityScope.scaleOf(context);
         final overflows =
@@ -492,7 +492,7 @@ class _TableState<T> extends ConsumerState<_Table<T>>
           itemCount: items.length,
           itemBuilder: (_, index) => MemoBuilder(
             inputs: [
-              widget.items,
+              items,
               context.appLocalizations,
               _sort,
               index,

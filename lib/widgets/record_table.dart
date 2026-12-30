@@ -37,34 +37,71 @@ RecordSort? nextRecordSort<T>(RecordSort? sort, RecordColumn<T> column) {
 }
 
 class RecordSorter<T> {
+  RecordSorter({this.limit});
+
+  final int? limit;
   List<T>? _source;
   RecordSort? _sortedBy;
   List<T> _sorted = const [];
+  Object? _orderKey;
+  List<int> _order = const [];
 
-  List<T> sort(List<T> items, List<RecordColumn<T>> columns, RecordSort? sort) {
+  void clear() {
+    _source = null;
+    _sortedBy = null;
+    _sorted = const [];
+    _orderKey = null;
+    _order = const [];
+  }
+
+  List<E> _prefix<E>(List<E> items) {
+    final cap = limit;
+    return cap != null && items.length > cap ? items.sublist(0, cap) : items;
+  }
+
+  /// Share [orderKey] only while the keys and source order stay identical.
+  List<T> sort(
+    List<T> items,
+    List<RecordColumn<T>> columns,
+    RecordSort? sort, {
+    Object? orderKey,
+  }) {
     final sortKey = sort == null
         ? null
         : columns
               .firstWhereOrNull((column) => column.id == sort.columnId)
               ?.sortKey;
     if (sort == null || sortKey == null) {
-      return items;
+      if (_source != null) clear();
+      return _prefix(items);
     }
     if (identical(_source, items) && _sortedBy == sort) {
       return _sorted;
     }
+    if (orderKey == null ||
+        !identical(_orderKey, orderKey) ||
+        _sortedBy != sort) {
+      _order = _prefix(_sortOrder(items, sortKey, sort));
+      _orderKey = orderKey;
+    }
+    _source = items;
+    _sortedBy = sort;
+    return _sorted = [for (final index in _order) items[index]];
+  }
+
+  List<int> _sortOrder(
+    List<T> items,
+    Comparable<Object> Function(T) sortKey,
+    RecordSort sort,
+  ) {
     final keys = [for (final item in items) sortKey(item)];
     final direction = sort.descending ? -1 : 1;
     // Sorting indexes keeps ties in their shown order; collection's
     // mergeSort is stable too but measured over ten times slower.
-    final order = List.generate(items.length, (index) => index)
-      ..sort((a, b) {
-        final compared = keys[a].compareTo(keys[b]);
-        return compared != 0 ? direction * compared : a - b;
-      });
-    _source = items;
-    _sortedBy = sort;
-    return _sorted = [for (final index in order) items[index]];
+    return List.generate(items.length, (index) => index)..sort((a, b) {
+      final compared = keys[a].compareTo(keys[b]);
+      return compared != 0 ? direction * compared : a - b;
+    });
   }
 }
 
