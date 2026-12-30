@@ -110,25 +110,25 @@ gh api --paginate 'repos/concord-net/FlClash/releases?per_page=100' | jq -s add 
 dart tool/publish.dart --dry-run prune v0.9.5-pre.1 --releases releases.json
 ```
 
-The update channel in the general settings picks what the update check offers. Stable asks for `releases/latest`.
-Prerelease reads the release list and takes the highest version among `vX.Y.Z` and `vX.Y.Z-pre.N` releases,
-counting only releases whose checksum file is uploaded. Once the API's unauthenticated hourly quota is spent, it falls
-back to `releases.atom`, which is not counted but carries no notes and lists bare tags too, so a tag counts there only
-after a HEAD request finds its checksum file.
+Stable asks for `releases/latest`.
+Prerelease searches the release list for the newest published version, including stable `vX.Y.Z-fix.N` releases.
+Both channels require a package for the running platform and ABI and the checksum file for that tag. When the
+API is rate limited, the stable redirect and prerelease Atom feed supply only tags, so the updater checks the
+files with HEAD requests. A release with only an Android ARM64 APK is offered only on Android ARM64.
 
 The `-rs.N` releases the Concord preview published stay on GitHub. Semver ranks `rs` above `pre`, so the update check,
 the packager and the prerelease prune skip every prerelease that is not `pre.N` (`ReleaseVersion.isPublished`).
 
 ## Release File Names
 
-The site, the release notes, the Homebrew cask and the in-app updater each find a release's files by name, so a change
+The site, the release notes and the in-app updater each find a release's files by name, so a change
 to `releaseAssetName` or to the build matrix has to reach all of them:
 
 - `site/assets/app.js`: the ids in `buildsFor` and the checksum link.
 - `.github/release_template.md`: one link per file.
-- `.github/homebrew_cask_template.rb`: the disk image url.
-- `selfUpdateAssetFor` in `lib/common/release_asset.dart`: the APKs, Windows installers and macOS disk images the
-  updater downloads and verifies against `FlClash-<version>-SHA256SUMS`.
+- `selfUpdateAssetFor` in `lib/common/release_asset.dart` selects the package the updater downloads and verifies
+  against `FlClash-<version>-SHA256SUMS`. For builds that cannot replace themselves, `releasePageAssetsFor`
+  lists the packages the user can download from the release page.
 
 `dart run tool/package.dart check dist` reads the names out of those files and fails when the merged release lacks one
 or its checksum file misstates an installer; the upload job runs it before it publishes anything, and

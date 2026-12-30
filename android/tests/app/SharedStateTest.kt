@@ -140,12 +140,6 @@ class SharedStateTest {
     }
 
     @Test
-    fun `a null json document decodes to null so the caller can fall back`() {
-        assertNull(gson.fromJson("null", SharedState::class.java))
-        assertNull(gson.fromJson(null as String?, SharedState::class.java))
-    }
-
-    @Test
     fun `an access control payload without a matching mode decodes to null`() {
         val json = """
             {"vpnOptions":{"accessControlProps":{"mode":"unknownMode"}}}

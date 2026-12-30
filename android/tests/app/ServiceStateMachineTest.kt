@@ -142,7 +142,6 @@ private class MainThreadApp : AppGateway {
 private class FakeService : ManagedService, RunResources {
     private val runs = ManagedRuns(this)
     var starts = 0
-    var stops = 0
     var failStart = false
     var lastOptions: VpnOptions? = null
     var beforeStart: (suspend () -> Unit)? = null
@@ -167,7 +166,6 @@ private class FakeService : ManagedService, RunResources {
     override fun holds(run: RunId): Boolean = runs.holds(run)
 
     override fun stop() {
-        stops++
         beforeStop?.invoke()
         runs.end()
     }
@@ -215,7 +213,6 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
     var beforeStopListener: (() -> Unit)? = null
     var standbyBinds = 0
     var standbyStarts = 0
-    var standbyStops = 0
     var standbyUnbinds = 0
     var standbyActive = false
     var standbyRefused = false
@@ -244,7 +241,6 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
             }
 
             override suspend fun release() {
-                standbyStops++
                 standbyActive = false
                 events += "standby_stop"
                 standbyUnbinds++
@@ -728,7 +724,6 @@ class ServiceStateMachineTest {
         assertEquals(ServiceFailure.VpnPermission.code, machine.changes.value!!.failure)
     }
 
-    /** Flutter opened the Core's listeners before asking, and may be gone before it hears back. */
     @Test
     fun `a start refused before any service came up closes the core without passing STOPPING`() =
         runTest {

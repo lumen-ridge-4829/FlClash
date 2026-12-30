@@ -62,6 +62,25 @@ void main() {
     });
   });
 
+  test('manual downloads match the desktop platform and ABI', () {
+    List<String> names(Abi abi) => [
+      for (final asset in releasePageAssetsFor(abi))
+        updateAssetName('v0.9.8', asset),
+    ];
+
+    expect(names(Abi.windowsX64), [
+      'FlClash-0.9.8-windows-amd64-portable.zip',
+      'FlClash-0.9.8-windows-amd64-setup.exe',
+    ]);
+    expect(names(Abi.macosArm64), ['FlClash-0.9.8-macos-arm64.dmg']);
+    expect(names(Abi.linuxX64), [
+      'FlClash-0.9.8-linux-amd64.AppImage',
+      'FlClash-0.9.8-linux-amd64.deb',
+      'FlClash-0.9.8-linux-amd64.rpm',
+    ]);
+    expect(names(Abi.linuxArm64), contains('FlClash-0.9.8-linux-arm64.deb'));
+  });
+
   test(
     'fork versions keep the revision in the UI and both ARM64 downloads',
     () {

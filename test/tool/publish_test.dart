@@ -241,6 +241,45 @@ void main() {
     expect(jobs['upload']['permissions']['contents'], 'write');
   });
 
+  test(
+    'writes signing values as Java properties without logging them',
+    () async {
+      final steps = workflow()['jobs']['build']['steps'] as YamlList;
+      final signing = steps.cast<YamlMap>().singleWhere(
+        (step) => step['name'] == 'Setup Android Signing',
+      );
+      const script = 'tool/android_signing.dart';
+      expect(signing['run'], contains('dart $script'));
+      final root = await Directory.systemTemp.createTemp('android-signing-');
+      addTearDown(() => root.delete(recursive: true));
+      final properties = File.fromUri(
+        root.uri.resolve('android/local.properties'),
+      );
+      await properties.create(recursive: true);
+      await properties.writeAsString('flutter.sdk=sdk\n');
+      final result = await Process.run(
+        'dart',
+        [File(script).absolute.path],
+        workingDirectory: root.path,
+        runInShell: Platform.isWindows,
+        environment: const {
+          'KEY_ALIAS': ' 别🔑',
+          'STORE_PASSWORD': r'\t=:#!',
+          'KEY_PASSWORD': 'a\r\n\t ',
+        },
+      );
+      expect(result.exitCode, 0);
+      expect(result.stdout, isEmpty);
+      expect(result.stderr, isEmpty);
+      expect(await properties.readAsLines(), [
+        'flutter.sdk=sdk',
+        r'keyAlias=\u0020\u522b\ud83d\udd11',
+        r'storePassword=\u005c\u0074\u003d\u003a\u0023\u0021',
+        r'keyPassword=\u0061\u000d\u000a\u0009\u0020',
+      ]);
+    },
+  );
+
   test('publishes the stable ARM64 files and release notes', () {
     final upload = workflow()['jobs']['upload'] as YamlMap;
     final steps = upload['steps'] as YamlList;
@@ -250,8 +289,7 @@ void main() {
     final inputs = release['with'] as YamlMap;
     expect(inputs['body_path'], 'release.md');
     expect(inputs['prerelease'], false);
-    expect(upload['env']['IS_STABLE'], 'true');
-    expect(inputs['make_latest'], r'${{ env.IS_STABLE }}');
+    expect(inputs['make_latest'], 'true');
     expect((inputs['files'] as String).trim().split('\n'), [
       'dist/FlClash-*-android-arm64.apk',
       'dist/FlClash-*-SHA256SUMS',

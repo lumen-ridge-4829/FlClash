@@ -190,8 +190,7 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > android/app/keystore.jks
           chmod 600 android/local.properties
-          printf 'keyAlias=%s\nstorePassword=%s\nkeyPassword=%s\n' \
-            "$KEY_ALIAS" "$STORE_PASSWORD" "$KEY_PASSWORD" >> android/local.properties
+          dart tool/android_signing.dart
           keytool -exportcert -keystore android/app/keystore.jks -alias "$KEY_ALIAS" -storepass:env STORE_PASSWORD |
             sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/signer.sha256"
 
@@ -232,8 +231,6 @@ jobs:
 
   upload:
     name: Publish stable GitHub Release
-    env:
-      IS_STABLE: 'true'
     if: *release
     needs: [dart, android, build]
     permissions:
@@ -252,7 +249,7 @@ jobs:
           body_path: release.md
           draft: false
           prerelease: false
-          make_latest: ${{ env.IS_STABLE }}
+          make_latest: 'true'
           fail_on_unmatched_files: true
           files: |
             dist/FlClash-*-android-arm64.apk

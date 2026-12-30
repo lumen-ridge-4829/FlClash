@@ -16,7 +16,6 @@ import com.follow.clash.service.ProxyService
 import com.follow.clash.service.StandbyService
 import com.follow.clash.service.VpnService
 import com.follow.clash.service.stopServiceListener
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,8 +64,6 @@ private fun createAndroidServiceSystem(): ServiceSystem = object : ServiceSystem
     private fun stop(intent: Intent) {
         try {
             GlobalState.application.stopService(intent)
-        } catch (error: CancellationException) {
-            throw error
         } catch (error: RuntimeException) {
             GlobalState.log("Unable to stop ${intent.component?.className}: $error")
         }

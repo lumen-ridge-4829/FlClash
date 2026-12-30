@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -35,6 +34,7 @@ import '../helpers/glyph_finders.dart';
 import '../helpers/module_reads.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_database_providers.dart';
+import '../helpers/update.dart';
 import '../plugins/code_forge/support.dart';
 import '../helpers/host_scaffold.dart';
 
@@ -407,7 +407,7 @@ void main() {
   testWidgets('about view shows progress while checking for updates', (
     tester,
   ) async {
-    final container = containerFor(tester);
+    useUpdateAsset(androidArm64Apk);
     final originalAdapter = request.dio.httpClientAdapter;
     addTearDown(() => request.dio.httpClientAdapter = originalAdapter);
     final adapter = _PendingAdapter();
@@ -415,7 +415,7 @@ void main() {
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
-        container: container,
+        container: containerFor(tester),
         child: const TestApp(child: AboutView()),
       ),
     );
@@ -432,7 +432,7 @@ void main() {
 
     adapter.response.complete(
       ResponseBody.fromString(
-        jsonEncode({'tag_name': 'v0.0.0'}),
+        '{"tag_name":"v0.0.0","assets":[]}',
         200,
         headers: {
           Headers.contentTypeHeader: [Headers.jsonContentType],

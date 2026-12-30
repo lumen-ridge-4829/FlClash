@@ -151,24 +151,37 @@ class Request {
     UpdateChannel channel, {
     required String installedVersion,
   }) async {
-    final release = await newestRelease(channel);
+    final release = await _findRelease(channel);
+    if (release == null) return null;
     final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
     if (remote == null || !remote.isPublished) return null;
     if (channel == UpdateChannel.stable && remote.isPrerelease) return null;
     return remote > installedReleaseVersion(installedVersion) ? release : null;
   }
 
-  Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {
-    return switch (channel) {
-      UpdateChannel.stable => latestRelease(),
-      UpdateChannel.pre => newestOfAllReleases(),
-    };
+  Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) async {
+    return await _findRelease(channel) ??
+        (throw const FormatException('No release with update files'));
+  }
+
+  Future<Map<String, dynamic>?> _findRelease(UpdateChannel channel) async {
+    final targets = updateAssets;
+    if (targets.isEmpty) return null;
+    if (channel == UpdateChannel.pre) return _newestOfAllReleases(targets);
+    final release = await latestRelease();
+    final tag = release['tag_name'] as String;
+    if (!namesReleaseFiles(tag)) return null;
+    return await _hasUpdateFiles(tag, targets, release['assets'] as List?)
+        ? release
+        : null;
   }
 
   /// `releases/latest` never names a prerelease, so this reads the list. The
   /// feed answers without the hourly API quota but carries no release body,
   /// and holds only GitHub's ten newest entries, so each can be probed.
-  Future<Map<String, dynamic>> newestOfAllReleases() async {
+  Future<Map<String, dynamic>?> _newestOfAllReleases(
+    List<SelfUpdateAsset> targets,
+  ) async {
     try {
       for (var page = 1; page <= _releasePages; page++) {
         final response = await dio.get<List<dynamic>>(
@@ -185,7 +198,7 @@ class Request {
         for (final tag in _candidates(releases.keys)) {
           if (releases[tag] case {
             'assets': final List<dynamic> assets,
-          } when _namesChecksums(assets, tag)) {
+          } when await _hasUpdateFiles(tag, targets, assets)) {
             return releases[tag]!;
           }
         }
@@ -193,7 +206,7 @@ class Request {
           break;
         }
       }
-      throw const FormatException('No release in the list');
+      return null;
     } on DioException catch (error) {
       commonPrint.log(
         'release list API failed: ${compactError(error)}',
@@ -205,24 +218,39 @@ class Request {
       options: Options(responseType: ResponseType.plain),
     );
     for (final tag in _candidates(releaseTagsOfFeed(response.data ?? ''))) {
-      if (await _hasChecksums(tag)) return {'tag_name': tag};
+      if (await _hasUpdateFiles(tag, targets, null)) return {'tag_name': tag};
     }
-    throw const FormatException('No release in the feed');
+    return null;
   }
 
   Iterable<String> _candidates(Iterable<String> tags) =>
       releaseTagsNewestFirst(tags).where(namesReleaseFiles);
 
-  bool _namesChecksums(List<dynamic> assets, String tag) {
-    final name = updateChecksumsName(tag);
-    return assets.any((asset) => asset is Map && asset['name'] == name);
+  Future<bool> _hasUpdateFiles(
+    String tag,
+    List<SelfUpdateAsset> targets,
+    List<dynamic>? assets,
+  ) async {
+    final checksums = updateChecksumsName(tag);
+    final files = targets.map((target) => updateAssetName(tag, target));
+    if (assets != null) {
+      final names = {
+        for (final asset in assets)
+          if (asset is Map) asset['name'],
+      };
+      return names.contains(checksums) && files.any(names.contains);
+    }
+    if (!await _hasReleaseFile(tag, checksums)) return false;
+    for (final name in files) {
+      if (await _hasReleaseFile(tag, name)) return true;
+    }
+    return false;
   }
 
-  /// The feed lists bare tags too, such as one whose release is still building.
-  Future<bool> _hasChecksums(String tag) async {
+  Future<bool> _hasReleaseFile(String tag, String name) async {
     try {
       await dio.headUri<void>(
-        releaseAssetUri(tag, updateChecksumsName(tag)),
+        releaseAssetUri(tag, name),
         options: Options(
           followRedirects: false,
           validateStatus: (status) => status != null && status < 400,
