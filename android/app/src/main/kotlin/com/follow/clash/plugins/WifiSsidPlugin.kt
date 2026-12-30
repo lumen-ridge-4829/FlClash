@@ -30,7 +30,6 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private var rationaleBeforeRequest: Map<String, Boolean> = emptyMap()
     private val pendingSsidResults = mutableListOf<Result>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var detached = false
 
     private val permissionResultListener = RequestPermissionsResultListener { requestCode, _, _ ->
         if (requestCode != REQUEST_CODE_LOCATION && requestCode != REQUEST_CODE_BACKGROUND_LOCATION) {
@@ -79,14 +78,12 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        detached = false
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         channel.setMethodCallHandler(this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        detached = true
         completePendingSsidResults(
             errorMessage = "Plugin detached before SSID lookup completed",
         )
@@ -239,8 +236,11 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private fun deniedPermissions(context: Context) =
         context.getSharedPreferences(DENIED_PERMISSIONS_PREFERENCES, Context.MODE_PRIVATE)
 
-    private fun isGranted(context: Context, permission: String): Boolean =
+    private fun isGranted(context: Context, permission: String): Boolean = try {
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    } catch (_: Exception) {
+        false
+    }
 
     private fun hasForegroundLocation(context: Context): Boolean =
         isGranted(context, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -267,7 +267,7 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         if (!shouldStart) return
         WifiSsidMonitor.lookupSsid(SSID_TIMEOUT_MILLIS) { ssid ->
             mainHandler.post {
-                if (!detached) {
+                if (pendingSsidResults.firstOrNull() === result) {
                     completePendingSsidResults(ssid = ssid)
                 }
             }

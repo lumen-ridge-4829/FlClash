@@ -7,8 +7,9 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
-import com.follow.clash.common.GlobalState
+import android.util.Log
 import com.follow.clash.service.NetworkObserver
 import com.follow.clash.service.dialableAddresses
 
@@ -42,17 +43,46 @@ class NetworkReports(private val onChanged: (Map<String, Boolean>) -> Unit) {
     }
 }
 
-// `activeNetwork` can name the previous default for seconds after the callbacks moved on.
 class DefaultNetworkWatcher(
     private val connectivity: ConnectivityManager,
-    onChanged: (Map<String, Boolean>) -> Unit,
+    private val onChanged: (Map<String, Boolean>) -> Unit,
 ) {
-    private val handler = Handler(Looper.getMainLooper())
-    private val reports = NetworkReports(onChanged)
+    private val main = Handler(Looper.getMainLooper())
+    private var subscription: NetworkSubscription? = null
+
+    fun start() {
+        if (subscription != null) return
+        val next = NetworkSubscription(connectivity) { source, state ->
+            main.post { if (source === subscription) onChanged(state) }
+        }
+        subscription = next
+        networkHandler.post { next.start() }
+    }
+
+    fun stop() {
+        val previous = subscription ?: return
+        subscription = null
+        networkHandler.post { previous.stop() }
+    }
+}
+
+private val networkHandler by lazy {
+    Handler(HandlerThread("DefaultNetwork").apply { start() }.looper)
+}
+
+// `activeNetwork` can name the previous default for seconds after the callbacks moved on.
+private class NetworkSubscription(
+    private val connectivity: ConnectivityManager,
+    onChanged: (NetworkSubscription, Map<String, Boolean>) -> Unit,
+) {
+    private val reports = NetworkReports { onChanged(this, it) }
     private val report = Runnable(::offer)
     private val physicalChanged: () -> Unit = { schedule() }
     private var registered = false
     private var watchingUnderlying = false
+
+    @Volatile
+    private var known = false
 
     @Volatile
     private var current: Pair<Network, NetworkCapabilities>? = null
@@ -68,6 +98,7 @@ class DefaultNetworkWatcher(
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             current = network to capabilities
+            known = true
             schedule()
         }
 
@@ -78,6 +109,7 @@ class DefaultNetworkWatcher(
 
         override fun onLost(network: Network) {
             if (current?.first == network) current = null
+            known = true
             schedule()
         }
     }
@@ -95,48 +127,54 @@ class DefaultNetworkWatcher(
     }
 
     fun start() {
-        if (registered) return
-        val active = connectivity.activeNetwork
-        current = active?.let { network ->
-            connectivity.getNetworkCapabilities(network)?.let { network to it }
+        try {
+            val active = connectivity.activeNetwork
+            current = active?.let { network ->
+                connectivity.getNetworkCapabilities(network)?.let { network to it }
+            }
+            known = active == null || current != null
+            own = active?.let { network ->
+                connectivity.getLinkProperties(network)?.let { linkFrom(network, it) }
+            }
+        } catch (error: Exception) {
+            Log.w("FlClash", "Unable to read the default network: ${error.javaClass.simpleName}")
         }
-        own = active?.let { network ->
-            connectivity.getLinkProperties(network)?.let { linkFrom(network, it) }
-        }
-        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
-            .onSuccess { registered = true }
-            .onFailure { error -> GlobalState.log("Unable to watch the default network: $error") }
-        watchUnderlying()
+        register()
         NetworkObserver.addListener(physicalChanged)
-        handler.post(report)
+        networkHandler.post(report)
     }
 
     fun stop() {
         NetworkObserver.removeListener(physicalChanged)
-        handler.removeCallbacks(report)
-        reports.reset()
+        networkHandler.removeCallbacks(report)
+        networkHandler.removeCallbacks(retry)
         if (watchingUnderlying) {
             runCatching { connectivity.unregisterNetworkCallback(underlyingCallback) }
-            watchingUnderlying = false
-            underlying = null
         }
-        if (!registered) return
-        runCatching { connectivity.unregisterNetworkCallback(callback) }
-        registered = false
+        if (registered) runCatching { connectivity.unregisterNetworkCallback(callback) }
     }
 
-    // FlClash's tunnel follows the system default and the request excludes VPNs,
-    // so the best match is what that tunnel runs over.
-    private fun watchUnderlying() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || watchingUnderlying) return
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        runCatching {
-            connectivity.registerBestMatchingNetworkCallback(request, underlyingCallback, handler)
+    private var retries = 0
+    private val retry = Runnable(::register)
+
+    private fun register() {
+        if (!registered) {
+            runCatching { connectivity.registerDefaultNetworkCallback(callback) }
+                .onSuccess { registered = true }
+                .onFailure { Log.w("FlClash", "Unable to watch the default network: ${it.javaClass.simpleName}") }
         }
-            .onSuccess { watchingUnderlying = true }
-            .onFailure { error -> GlobalState.log("Unable to watch the underlying network: $error") }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !watchingUnderlying) {
+            runCatching {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivity.registerBestMatchingNetworkCallback(request, underlyingCallback, networkHandler)
+            }.onSuccess { watchingUnderlying = true }
+                .onFailure { Log.w("FlClash", "Unable to watch the underlying network: ${it.javaClass.simpleName}") }
+        }
+        if ((!registered || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !watchingUnderlying) && retries < 3) {
+            networkHandler.postDelayed(retry, SETTLE_MILLIS shl retries++)
+        }
     }
 
     private fun linkFrom(network: Network, linkProperties: LinkProperties) = NetworkLink(
@@ -145,11 +183,12 @@ class DefaultNetworkWatcher(
     )
 
     private fun schedule() {
-        handler.removeCallbacks(report)
-        handler.postDelayed(report, SETTLE_MILLIS)
+        networkHandler.removeCallbacks(report)
+        networkHandler.postDelayed(report, SETTLE_MILLIS)
     }
 
     private fun offer() {
+        if (!known) return
         val (network, capabilities) = current ?: (null to null)
         fun has(transport: Int) = capabilities?.hasTransport(transport) == true
         val handle = network?.networkHandle

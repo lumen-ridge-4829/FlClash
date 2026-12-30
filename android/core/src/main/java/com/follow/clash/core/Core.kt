@@ -32,7 +32,6 @@ object Core {
     }
 
     private val releasing = AtomicBoolean()
-    private val tunLock = Any()
 
     fun load() = NativeCore.load()
 
@@ -71,11 +70,11 @@ object Core {
         resolveUid: (protocol: Int, source: InetSocketAddress, target: InetSocketAddress) -> Int,
         resolvePackage: (uid: Int) -> String,
         options: TunOptions,
-    ) = synchronized(tunLock) {
-        NativeCore.setPlatformHost(Host(protect, resolveUid, resolvePackage))
+    ) {
         try {
             val handle = NativeCore.adoptFd(fd)
             check(handle != 0L) { "the core is not running" }
+            NativeCore.setPlatformHost(Host(protect, resolveUid, resolvePackage))
             client.call("tun.start", options.params(handle))
         } catch (error: Exception) {
             NativeCore.setPlatformHost(null)
@@ -83,9 +82,9 @@ object Core {
         }
     }
 
-    fun stopTun() = synchronized(tunLock) {
+    fun stopTun() {
         try {
-            client.call("tun.stop")
+            client.call("tun.stop", timeoutMillis = TUN_STOP_TIMEOUT_MILLIS)
         } catch (error: CoreCallException) {
             Log.w(TAG, "tun.stop failed: ${error.message}")
         } finally {
@@ -155,6 +154,7 @@ object Core {
     }
 
     private const val TAG = "FlClash"
+    private const val TUN_STOP_TIMEOUT_MILLIS = 2_000L
 }
 
 // The certificate's answer completes on the Core's frame thread, and the trust check reads the device's key store.

@@ -7,7 +7,6 @@ import android.net.ProxyInfo
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import androidx.core.content.getSystemService
 import com.follow.clash.common.AccessControlMode
 import com.follow.clash.common.GlobalState
@@ -21,11 +20,12 @@ import com.follow.clash.service.models.tunMtu
 import com.follow.clash.service.modules.ServiceModules
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import android.net.VpnService as SystemVpnService
 
 class VpnService : SystemVpnService(), ManagedService, RunResources {
     private val modules = ServiceModules(this)
-    private val runs = ManagedRuns(this)
+    private val runs = ManagedRuns(this, tunnels)
     private val binder = LocalBinder()
 
     override fun onDestroy() {
@@ -109,7 +109,7 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
             addDns = { builder.addDnsServer(it) },
             onIpv6Failure = { GlobalState.log("IPv6 VPN address rejected, disabling IPv6: $it") },
         )
-        val fd = with(builder) {
+        val descriptor = with(builder) {
             setMtu(options.tunMtu)
             configureAccessControl(options)
             setSession(getString(CommonR.string.app_name))
@@ -130,13 +130,13 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
                     ),
                 )
             }
-            establish()?.detachFd()
+            establish()
                 ?: error("VPN establishment was rejected by the system")
         }
         return object : Tunnel {
             override fun attach() {
                 Core.startTun(
-                    fd = fd,
+                    fd = descriptor.detachFd(),
                     protect = this@VpnService::protect,
                     resolveUid = this@VpnService::resolveUid,
                     resolvePackage = this@VpnService::resolvePackage,
@@ -149,7 +149,7 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
                 )
             }
 
-            override fun discard() = ParcelFileDescriptor.adoptFd(fd).close()
+            override fun discard() = descriptor.close()
 
             override fun detach() {
                 Core.stopTun()
@@ -192,6 +192,7 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
     override fun stop() {
         try {
             runs.end()
+            tunnels.awaitCleanup()
         } finally {
             stopSelf()
         }
@@ -203,5 +204,8 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
 
     companion object {
         private const val LOCAL_HOST = "127.0.0.1"
+        private val tunnels = TunnelQueue(
+            Executors.newSingleThreadExecutor { task -> Thread(task, "vpn-tunnel").apply { isDaemon = true } },
+        )
     }
 }

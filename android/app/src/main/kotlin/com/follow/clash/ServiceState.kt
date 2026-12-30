@@ -1,6 +1,10 @@
 package com.follow.clash
 
 import com.follow.clash.common.BroadcastAction
+import com.follow.clash.common.RunId
+import com.follow.clash.common.RunIntentArbiter
+import com.follow.clash.models.RunObservation
+import com.follow.clash.service.models.VpnOptions
 import com.follow.clash.core.Core
 import com.follow.clash.core.SESSION_REOPEN_DELAY_MILLIS
 import io.flutter.embedding.engine.FlutterEngine
@@ -11,12 +15,51 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+enum class RunState {
+    STARTED,
+    STARTING,
+    STOPPING,
+    STOPPED,
+}
+
+/** An unavailable tile takes no taps, so a start stays tappable while it waits on a permission dialog. */
+enum class TileState {
+    ACTIVE,
+    INACTIVE,
+    UNAVAILABLE,
+}
+
+internal typealias RunRequest = RunIntentArbiter.Token
+
+internal data class ServiceRuntime(
+    val run: RunId,
+    val options: VpnOptions,
+    val startedAtMillis: Long,
+    val satisfiedBy: RunRequest?,
+) {
+    val observation: RunObservation
+        get() = RunObservation(options, startedAtMillis)
+}
+
+internal const val MISSING_CONFIG_MESSAGE = "No configuration found."
+internal const val INVALID_CONFIG_MESSAGE = "Invalid configuration."
+internal const val VPN_PERMISSION_MESSAGE = "VPN permission required."
+internal const val START_FAILED_MESSAGE = "Failed to start service."
+
+internal sealed class ServiceFailure(val code: String) {
+    data object VpnPermission : ServiceFailure("vpn_permission")
+    data object Start : ServiceFailure("service")
+    class Tun(val message: String) : ServiceFailure("tun")
+}
+
 object ServiceState {
     internal val machine = ServiceStateMachine(AndroidServiceStateHost)
 
     init {
-        WifiSsidMonitor.setListener(machine::onSsidChanged)
-        AndroidServiceStateHost.scope.launch { machine.hydrateStoredPolicy() }
+        if (!AndroidServiceStateHost.developerBuild) {
+            WifiSsidMonitor.setListener(machine::onSsidChanged)
+            AndroidServiceStateHost.scope.launch { machine.hydrateStoredPolicy() }
+        }
         AndroidServiceStateHost.scope.launch { machine.observeTunFaults(Core::watchTunFault) }
     }
 

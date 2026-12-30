@@ -2,10 +2,12 @@ package android.net
 
 import android.os.Build
 import android.os.Handler
+import android.net.wifi.WifiManager
 import java.net.InetAddress
 
 enum class Network(val networkHandle: Long, val transport: Int) {
     WIFI(1, NetworkCapabilities.TRANSPORT_WIFI),
+    OTHER_WIFI(4, NetworkCapabilities.TRANSPORT_WIFI),
     MOBILE(2, NetworkCapabilities.TRANSPORT_CELLULAR),
     VPN(3, NetworkCapabilities.TRANSPORT_VPN),
 }
@@ -16,6 +18,7 @@ class NetworkRequest(private val required: Set<Int>) {
     class Builder {
         private val required = mutableSetOf(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         fun addCapability(value: Int) = apply { required += value }
+        fun addTransportType(value: Int) = apply { check(value == NetworkCapabilities.TRANSPORT_WIFI) }
         fun build() = NetworkRequest(required.toSet())
     }
 }
@@ -28,7 +31,11 @@ class LinkProperties(
 )
 
 class ConnectivityManager {
-    open class NetworkCallback {
+    open class NetworkCallback(val flags: Int = 0) {
+        companion object {
+            const val FLAG_INCLUDE_LOCATION_INFO = 1
+        }
+
         open fun onAvailable(network: Network) {}
         open fun onLosing(network: Network, maxMsToLive: Int) {}
         open fun onLost(network: Network) {}
@@ -36,7 +43,18 @@ class ConnectivityManager {
         open fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {}
     }
 
-    val activeNetwork: Network? = Network.VPN
+    var beforeCall: (String) -> Unit = {}
+    var locationGranted = true
+    val wifi = WifiManager { beforeCall("connectionInfo") }
+    var wifiCallback: NetworkCallback? = null
+        private set
+    var latestDefault: NetworkCallback? = null
+        private set
+    var activeNetwork: Network? = Network.VPN
+        get() {
+            beforeCall("activeNetwork")
+            return field
+        }
     private val listeners = mutableSetOf<NetworkCallback>()
     private var preferred: Network? = null
     private var all: NetworkCallback? = null
@@ -76,8 +94,15 @@ class ConnectivityManager {
         }
     }
 
-    fun getNetworkCapabilities(network: Network): NetworkCapabilities? = NetworkCapabilities(network.transport)
-    fun getLinkProperties(network: Network): LinkProperties? = LinkProperties()
+    fun getNetworkCapabilities(network: Network): NetworkCapabilities? {
+        beforeCall("getNetworkCapabilities")
+        return NetworkCapabilities(network.transport)
+    }
+
+    fun getLinkProperties(network: Network): LinkProperties? {
+        beforeCall("getLinkProperties")
+        return LinkProperties()
+    }
 
     private fun checkPhysical(request: NetworkRequest) {
         check(request.matches(Network.WIFI) && request.matches(Network.MOBILE))
@@ -87,6 +112,13 @@ class ConnectivityManager {
     fun registerNetworkCallback(request: NetworkRequest, callback: NetworkCallback) {
         checkPhysical(request)
         all = callback
+    }
+
+    fun registerNetworkCallback(request: NetworkRequest, callback: NetworkCallback, handler: Handler) {
+        check(Build.VERSION.SDK_INT >= 31 && callback.flags == NetworkCallback.FLAG_INCLUDE_LOCATION_INFO)
+        beforeCall("registerNetworkCallback")
+        check(wifiCallback == null)
+        wifiCallback = callback
     }
 
     fun registerBestMatchingNetworkCallback(request: NetworkRequest, callback: NetworkCallback, handler: Handler) {
@@ -107,10 +139,14 @@ class ConnectivityManager {
     }
 
     fun registerDefaultNetworkCallback(callback: NetworkCallback) {
+        beforeCall("registerDefaultNetworkCallback")
+        latestDefault = callback
         if (Build.VERSION.SDK_INT < 26) listeners.add(callback)
     }
 
     fun unregisterNetworkCallback(callback: NetworkCallback) {
+        if (wifiCallback === callback) wifiCallback = null
+        if (latestDefault === callback) latestDefault = null
         listeners.remove(callback)
     }
 }

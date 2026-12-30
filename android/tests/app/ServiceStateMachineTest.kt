@@ -25,6 +25,9 @@ import io.flutter.plugin.common.FlutterException
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.StandardMethodCodec
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -215,6 +218,9 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
     var standbyStops = 0
     var standbyUnbinds = 0
     var standbyActive = false
+    var standbyRefused = false
+    var beforeStandby: (suspend () -> Unit)? = null
+    val standbyLosses = mutableListOf<(String) -> Unit>()
     val events = mutableListOf<String>()
     private val bindings = mutableListOf<FakeBinding>()
 
@@ -227,20 +233,20 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
     override suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding {
         standbyBinds++
         events += "standby_bind"
+        check(!standbyRefused)
+        standbyLosses += onLost
         return object : StandbyBinding {
             override suspend fun startStandby() {
+                beforeStandby?.invoke()
                 standbyStarts++
                 standbyActive = true
                 events += "standby_start"
             }
 
-            override fun stopStandby() {
+            override suspend fun release() {
                 standbyStops++
                 standbyActive = false
                 events += "standby_stop"
-            }
-
-            override fun unbind() {
                 standbyUnbinds++
                 events += "standby_unbind"
             }
@@ -261,6 +267,10 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
         stopServicesCalls++
         events += "stop_services"
         beforeStopServices?.invoke()
+    }
+
+    override fun stopUnboundVpn() {
+        events += "stop_vpn"
     }
 
     override fun startListener(): Result<Unit> {
@@ -379,7 +389,14 @@ private class ServiceWire : BinaryMessenger {
 
 private class FakeHost(
     override val scope: CoroutineScope,
+    override val developerBuild: Boolean = false,
 ) : ServiceStateHost {
+    val policies = mutableListOf<List<String>>()
+
+    override fun updateExcludeSsids(ssids: List<String>) {
+        policies += ssids
+    }
+
     var storedSharedState = configuredState()
     var storedLegacySetup: JsonObject? = null
     var loadFailure: Exception? = null
@@ -557,14 +574,14 @@ class ServiceStateMachineTest {
 
     @Test
     fun `initParams spells the keys of core init`() {
-        val json = ServiceStateMachine.initParams("/files", 34)
+        val json = ServiceSettings.initParams("/files", 34)
 
         assertEquals("""{"home":"/files","sdkInt":34}""", json)
     }
 
     @Test
     fun `notification params come straight off the shared state`() {
-        val params = ServiceStateMachine.notificationParams(
+        val params = ServiceSettings.notificationParams(
             SharedState(
                 currentProfileName = "Work",
                 stopText = "Disconnect",
@@ -577,7 +594,7 @@ class ServiceStateMachineTest {
 
     @Test
     fun `notification params carry the stop action switch`() {
-        val params = ServiceStateMachine.notificationParams(
+        val params = ServiceSettings.notificationParams(
             SharedState(showStopAction = false),
         )
 
@@ -932,7 +949,7 @@ class ServiceStateMachineTest {
         assertEquals(1, host.startCalls)
         assertEquals(RunState.STARTED, machine.runState.value)
         assertEquals(
-            ServiceStateMachine.initParams(host.homeDirPath, host.sdkInt),
+            ServiceSettings.initParams(host.homeDirPath, host.sdkInt),
             host.lastInitParams,
         )
         assertEquals(Gson().toJson(replayOf(StoredState(host.storedSharedState), host.secrets)), host.lastReplay)
@@ -3795,5 +3812,238 @@ class ServiceStateMachineTest {
             assertFalse(host.system.standbyActive)
             assertEquals(TileState.INACTIVE, host.machine.tileState.value)
         }
+    }
+
+    @Test
+    fun `Flutter cannot resume on an excluded wifi while its own SSID read is missing`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val wire = wire(host)
+        host.machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+        wire.command("claim", 1).await()
+        wire.command("start", 1, options = vpnOptions()).await()
+        host.machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        assertNull(wire.command("resume", 2, 1).await())
+        assertTrue(host.machine.changes.value!!.paused)
+        assertTrue(host.system.standbyActive)
+        host.machine.onSsidChanged("Cafe")
+        testScheduler.runCurrent()
+        assertEquals(2, host.startCalls)
+        assertFalse(host.system.standbyActive)
+    }
+
+    @Test
+    fun `loss during standby promotion unbinds once and retries only once`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val machine = host.machine
+        machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+        machine.startAsFlutter().await()
+        host.system.beforeStandby = {
+            host.system.standbyLosses.single()("lost before promotion")
+            host.system.beforeStandby = null
+        }
+        machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        assertEquals(1, host.system.standbyUnbinds)
+        assertEquals("service", machine.changes.value!!.failure)
+        testScheduler.advanceTimeBy(30_000)
+        assertEquals(2, host.system.standbyBinds)
+        assertTrue(host.system.standbyActive)
+        assertNull(machine.changes.value!!.failure)
+    }
+
+    @Test
+    fun `failed standby retires VPN reports degradation and bounds retries`() = runTest {
+        for (refused in listOf(true, false)) {
+            val host = FakeHost(backgroundScope)
+            val machine = host.machine
+            machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+            machine.startAsFlutter().await()
+            host.system.standbyRefused = refused
+            host.system.beforeStandby = { throw SecurityException("foreground denied") }
+            machine.onSsidChanged("Office")
+            testScheduler.runCurrent()
+            assertNull(host.runtime)
+            val snapshot = requireNotNull(machine.changes.value)
+            assertTrue(snapshot.wanted && snapshot.paused)
+            assertFalse(snapshot.settled)
+            assertEquals("service", snapshot.failure)
+            testScheduler.advanceTimeBy(60_000)
+            assertEquals(3, host.system.standbyBinds)
+            assertEquals(if (refused) 0 else 3, host.system.standbyUnbinds)
+            assertEquals(1, host.startCalls)
+            assertFalse(machine.changes.value!!.settled)
+            machine.onSsidChanged("Cafe")
+            testScheduler.runCurrent()
+            assertEquals(2, host.startCalls)
+            assertNull(machine.changes.value!!.failure)
+        }
+    }
+
+    @Test
+    fun `local standby timeout releases once and a later attempt settles`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val machine = host.machine
+        machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+        machine.startAsFlutter().await()
+        host.system.beforeStandby = { awaitCancellation() }
+        machine.onSsidChanged("Office")
+        testScheduler.advanceTimeBy(5_001)
+        assertEquals(1, host.system.standbyUnbinds)
+        assertEquals("service", machine.changes.value!!.failure)
+        assertFalse(machine.changes.value!!.settled)
+        assertNull(host.runtime)
+        host.system.beforeStandby = null
+        testScheduler.advanceTimeBy(1_000)
+        assertTrue(host.system.standbyActive)
+        assertTrue(machine.changes.value!!.settled)
+        assertNull(machine.changes.value!!.failure)
+    }
+
+    @Test
+    fun `outer cancellation is not a standby failure or timeout`() = runTest {
+        val host = FakeHost(backgroundScope)
+        host.system.beforeStandby = { awaitCancellation() }
+        val result = runCatching { withTimeout(10) { host.runner.startStandby {} } }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertEquals(1, host.system.standbyUnbinds)
+        assertEquals(1, host.system.standbyBinds)
+    }
+
+    @Test
+    fun `lost standby is released once and its stale callbacks cannot retire the replacement`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val machine = host.machine
+        machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+        machine.startAsFlutter().await()
+        machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        val old = host.system.standbyLosses.single()
+        old("disconnected")
+        old("binding died")
+        testScheduler.runCurrent()
+        assertEquals(1, host.system.standbyUnbinds)
+        assertEquals("service", machine.changes.value!!.failure)
+        testScheduler.advanceTimeBy(1_001)
+        old("late")
+        testScheduler.runCurrent()
+        assertTrue(host.system.standbyActive)
+        assertEquals(2, host.system.standbyStarts)
+        assertEquals(1, host.system.standbyUnbinds)
+        assertNull(machine.changes.value!!.failure)
+        machine.handleStopAction().await()
+        assertEquals(2, host.system.standbyUnbinds)
+    }
+
+    @Test
+    fun `stop and matching revoke cancel standby retries and forbid network resurrection`() = runTest {
+        for (revoke in listOf(false, true)) for (connecting in listOf(false, true)) {
+            val host = FakeHost(backgroundScope)
+            val machine = host.machine
+            machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+            machine.startAsFlutter().await()
+            val run = requireNotNull(host.runtime).run
+            host.system.beforeStandby = { error("unavailable") }
+            machine.onSsidChanged("Office")
+            testScheduler.runCurrent()
+            host.system.beforeStandby = { awaitCancellation() }
+            if (connecting) testScheduler.advanceTimeBy(1_001)
+            val before = testScheduler.currentTime
+            if (revoke) machine.deliverRevoke(run) else machine.handleStopAction().await()
+            assertEquals(before, testScheduler.currentTime)
+            host.system.beforeStandby = null
+            for (ssid in listOf(null, "Office", "Cafe", "Office", null)) {
+                machine.onSsidChanged(ssid)
+                testScheduler.advanceTimeBy(10_000)
+            }
+            assertFalse(machine.changes.value!!.wanted)
+            assertTrue(machine.changes.value!!.settled)
+            assertFalse(host.system.standbyActive)
+            assertEquals(if (connecting) 2 else 1, host.system.standbyBinds)
+            assertEquals(host.system.standbyBinds, host.system.standbyUnbinds)
+            assertEquals(1, host.startCalls)
+        }
+    }
+
+    @Test
+    fun `always on reaching a known excluded network retires the unbound VPN`() = runTest {
+        val host = FakeHost(backgroundScope)
+        host.storedSharedState = configuredState().copy(excludeSSIDs = listOf("Office"))
+        host.machine.onSsidChanged("Office")
+        host.machine.deliverSystemStart()
+        testScheduler.runCurrent()
+        assertEquals(0, host.system.binds)
+        assertEquals(1, host.stopCalls)
+        assertTrue(host.system.standbyActive)
+        assertTrue(host.system.events.indexOf("standby_start") < host.system.events.indexOf("stop_services"))
+    }
+
+    @Test
+    fun `native policy withdraws pending consent before replacing the request`() = runTest {
+        for (edit in listOf(true, false)) {
+            val host = FakeHost(backgroundScope)
+            val app = FakeApp(holdVpnPreparation = true)
+            host.app = app
+            val machine = host.machine
+            val excluded = configuredState().copy(excludeSSIDs = listOf("Office"))
+            if (edit) machine.onSsidChanged("Office") else machine.sync(excluded)
+            val start = machine.startAsFlutter()
+            testScheduler.runCurrent()
+            val stale = requireNotNull(app.held)
+            if (edit) machine.sync(excluded) else machine.onSsidChanged("Office")
+            assertFalse(stale.isLive)
+            stale.settle(true)
+            start.await()
+            testScheduler.runCurrent()
+            assertTrue(machine.changes.value!!.paused)
+            assertEquals(0, host.startCalls)
+            machine.onSsidChanged("Cafe")
+            testScheduler.runCurrent()
+            assertTrue(requireNotNull(app.held).isLive)
+            app.held!!.settle(true)
+            testScheduler.runCurrent()
+            assertEquals(1, host.startCalls)
+        }
+    }
+
+    @Test
+    fun `boot remains silent after native pause during setup until the first commit`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val app = FakeApp()
+        host.app = app
+        host.storedSharedState = configuredState().copy(excludeSSIDs = listOf("Office"))
+        host.duringSetup = { host.machine.onSsidChanged("Office") }
+        host.machine.handleBootCompleted().await()
+        testScheduler.runCurrent()
+        assertTrue(host.machine.changes.value!!.paused)
+        host.vpnPermissionGranted = false
+        host.machine.onSsidChanged("Cafe")
+        testScheduler.runCurrent()
+        assertEquals(0, app.notifications)
+        assertEquals(0, host.startCalls)
+        assertFalse(host.machine.changes.value!!.wanted)
+    }
+
+    @Test
+    fun `developer build ignores stored exclusions and native starts and limits Flutter to proxy`() = runTest {
+        val host = FakeHost(backgroundScope, developerBuild = true)
+        host.storedSharedState = configuredState().copy(excludeSSIDs = listOf("Office"))
+        val machine = host.machine
+        machine.hydrateStoredPolicy()
+        machine.handleBootCompleted().await()
+        machine.handleStartAction().await()
+        machine.deliverSystemStart()
+        assertEquals(listOf("stop_vpn"), host.system.events)
+        assertEquals(0, host.setupCalls)
+        machine.sync(host.storedSharedState)
+        machine.onSsidChanged("Office")
+        val app = FakeApp()
+        host.app = app
+        machine.startAsFlutter().await()
+        assertTrue(host.policies.isEmpty())
+        assertEquals(0, app.notifications)
+        assertEquals(false, host.service.lastOptions?.enable)
+        assertEquals(false, host.service.lastOptions?.systemProxy)
+        assertEquals(0, host.system.listenerStarts)
     }
 }

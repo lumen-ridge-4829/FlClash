@@ -194,7 +194,7 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
                 }
             }
 
-            "getPackages" -> reply(result) { gson.toJson(packageResolver.installedPackages) }
+            "getPackages" -> reply(result) { gson.toJson(packageResolver.getInstalledPackages()) }
             "getChinaPackageNames" -> reply(result) { gson.toJson(packageResolver.getChinaPackageNames()) }
             "isInstalledAppsPermissionGranted" -> reply(result) { packageResolver.hasInstalledAppsPermission() }
             "requestInstalledAppsPermission" ->

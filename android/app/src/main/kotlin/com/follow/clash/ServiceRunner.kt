@@ -3,6 +3,8 @@ package com.follow.clash
 import com.follow.clash.common.RunId
 import com.follow.clash.service.ManagedService
 import com.follow.clash.service.models.VpnOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 internal enum class ServiceMode {
@@ -18,9 +20,7 @@ internal enum class ServiceMode {
 internal interface StandbyBinding {
     suspend fun startStandby()
 
-    fun stopStandby()
-
-    fun unbind()
+    suspend fun release()
 }
 
 internal interface ServiceSystem {
@@ -29,13 +29,15 @@ internal interface ServiceSystem {
 
     fun stopServices()
 
+    fun stopUnboundVpn()
+
     fun startListener(): Result<Unit>
 
     fun stopListener()
 
-    suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding? = null
+    suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding
 
-    fun stopStandbyService() = Unit
+    fun stopStandbyService()
 }
 
 internal interface ServiceBinding {
@@ -66,38 +68,65 @@ internal class ServiceRunner(
     @Volatile
     private var bound: Bound? = null
     @Volatile
-    private var standby: StandbyBinding? = null
+    private var standby: Standby? = null
     private var serial = 0L
 
     val bindingIdentity: Any? get() = bound
 
-    suspend fun startStandby() {
-        if (standby != null) return
-        val binding = runCatching {
-            system.bindStandby { standby = null }
-        }.onFailure { error ->
-            log("Unable to bind standby service: $error")
-        }.getOrNull() ?: return
-        standby = binding
-        runCatching {
-            binding.startStandby()
-        }.onFailure { error ->
+    fun stopUnboundVpn() = system.stopUnboundVpn()
+
+    private class Standby {
+        var binding: StandbyBinding? = null
+        @Volatile var lost = false
+    }
+
+    suspend fun startStandby(onDisconnect: (Any) -> Unit): Result<Unit> {
+        standby?.let {
+            if (!it.lost) return Result.success(Unit)
+            stopStandby()
+        }
+        val owner = Standby()
+        standby = owner
+        var started = false
+        return try {
+            withTimeoutOrNull(5_000L) {
+                val binding = system.bindStandby { message ->
+                    owner.lost = true
+                    if (standby === owner) {
+                        log(message)
+                        onDisconnect(owner)
+                    }
+                }
+                owner.binding = binding
+                check(!owner.lost)
+                binding.startStandby()
+            } ?: error("Standby connection timed out")
+            check(!owner.lost)
+            started = true
+            Result.success(Unit)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
             log("Unable to start standby service: $error")
-            if (standby === binding) {
-                standby = null
-            }
-            binding.unbind()
+            Result.failure(error)
+        } finally {
+            if (!started) stopStandby()
         }
     }
 
-    fun stopStandby() {
-        val current = standby
+    suspend fun stopStandby(owner: Any? = standby): Boolean {
+        val current = standby?.takeIf { it === owner } ?: return false
         standby = null
-        current?.let { binding ->
-            runCatching(binding::stopStandby)
-            binding.unbind()
+        try {
+            current.binding?.release()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            log("Unable to release standby service: $error")
+        } finally {
+            system.stopStandbyService()
         }
-        system.stopStandbyService()
+        return true
     }
 
     suspend fun retire() {
@@ -106,6 +135,7 @@ internal class ServiceRunner(
 
     suspend fun start(
         options: VpnOptions,
+        listen: Boolean,
         admitted: () -> Boolean,
         commit: (RunId) -> Boolean,
     ): Boolean {
@@ -119,7 +149,7 @@ internal class ServiceRunner(
             val wanted = { !owner.lost && admitted() }
             check(wanted()) { "A newer request no longer wants this service" }
             service.start(run, options, wanted)
-            system.startListener().getOrThrow()
+            if (listen) system.startListener().getOrThrow()
             check(commit(run)) { "The run ended before its commit" }
         }.onFailure { error ->
             log("Unable to start background service: $error")

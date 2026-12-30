@@ -16,6 +16,7 @@ public final class NetworkCapabilities {
     public static final int NET_CAPABILITY_FOREGROUND = 19;
 
     private final int transport;
+    public Object transportInfo;
 
     public NetworkCapabilities(int transport) {
         this.transport = transport;

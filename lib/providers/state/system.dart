@@ -296,7 +296,7 @@ SharedState sharedState(Ref ref) {
         (config) => config.externalControllerCors,
       ),
     ),
-    excludeSSIDs: ref.watch(excludeSSIDsProvider),
+    excludeSSIDs: developerBuild ? const [] : ref.watch(excludeSSIDsProvider),
     suspendedText: currentAppLocalizations.suspended,
   );
 }

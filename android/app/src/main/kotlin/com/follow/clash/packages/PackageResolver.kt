@@ -14,15 +14,9 @@ internal class PackageResolver(
     private val packageManager: PackageManager,
     private val appPackageName: String,
 ) {
-    private val cacheLock = Any()
+    private val packageScan = PackageScanCache(::loadPackages)
 
-    @Volatile
-    private var cachedPackages: List<InstalledPackage>? = null
-
-    val installedPackages: List<InstalledPackage>
-        get() = cachedPackages ?: synchronized(cacheLock) {
-            cachedPackages ?: loadPackages().also { cachedPackages = it }
-        }
+    suspend fun getInstalledPackages(): List<InstalledPackage> = packageScan.get()
 
     val isInstalledAppsPermissionSupported: Boolean by lazy {
         runCatching { packageManager.getPermissionInfo(GET_INSTALLED_APPS, 0) }.isSuccess
@@ -32,11 +26,9 @@ internal class PackageResolver(
         packageManager.checkPermission(GET_INSTALLED_APPS, appPackageName) ==
         PackageManager.PERMISSION_GRANTED
 
-    fun invalidate() {
-        synchronized(cacheLock) { cachedPackages = null }
-    }
+    fun invalidate() = packageScan.invalidate()
 
-    fun getChinaPackageNames(): List<String> = installedPackages
+    suspend fun getChinaPackageNames(): List<String> = getInstalledPackages()
         .map { it.packageName }
         .filter(::isChinaPackage)
 

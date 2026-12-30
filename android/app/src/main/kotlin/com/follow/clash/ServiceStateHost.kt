@@ -9,7 +9,10 @@ import com.follow.clash.plugins.ServiceChannel
 import com.follow.clash.service.ServiceConfig
 import com.follow.clash.service.models.NotificationParams
 import io.flutter.embedding.engine.FlutterEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -17,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * plain JVM, so unit tests can drive the state machine with an in-memory implementation.
  */
 internal interface ServiceStateHost {
+    val developerBuild: Boolean
     val scope: CoroutineScope
     val runner: ServiceRunner
     val homeDirPath: String
@@ -56,6 +60,30 @@ internal interface AppGateway {
     fun prepareVpn(request: VpnConsentRequest)
 }
 
+internal suspend fun ServiceStateHost.requestPermissions(wanted: () -> Boolean): Boolean {
+    if (developerBuild) return true
+    val gateway = app() ?: return true
+    val allowed = CompletableDeferred<Boolean>()
+    gateway.requestNotificationPermission { permitted ->
+        if (permitted && wanted()) gateway.requestLocalNetworkPermission { allowed.complete(true) }
+        else allowed.complete(false)
+    }
+    return allowed.await()
+}
+
+internal suspend fun ServiceStateHost.prepareVpn(register: (VpnConsentRequest) -> Boolean): Boolean {
+    val gateway = app() ?: return isVpnPermissionGranted()
+    return suspendCancellableCoroutine { continuation ->
+        val consent = VpnConsentRequest { granted ->
+            if (continuation.isActive) continuation.resume(granted)
+        }
+        if (register(consent)) {
+            continuation.invokeOnCancellation { consent.settle(false) }
+            gateway.prepareVpn(consent)
+        } else consent.settle(false)
+    }
+}
+
 /** One start's wait for VPN consent. It settles once; the main thread shows no dialog for it after. */
 internal class VpnConsentRequest(private val answer: (Boolean) -> Unit) {
     private val settled = AtomicBoolean()
@@ -87,6 +115,8 @@ internal class VpnConsentRequest(private val answer: (Boolean) -> Unit) {
 }
 
 internal object AndroidServiceStateHost : ServiceStateHost {
+    override val developerBuild get() = BuildConfig.DEVELOPER
+
     private class FlutterAttachment(
         val engine: FlutterEngine,
         val servicePlugin: ServicePlugin?,

@@ -8,67 +8,23 @@ import com.follow.clash.models.RunObservation
 import com.follow.clash.models.SharedState
 import com.follow.clash.models.StoredState
 import com.follow.clash.plugins.ServiceChannel
-import com.follow.clash.service.models.NotificationParams
 import com.follow.clash.service.models.VpnOptions
-import com.follow.clash.core.CoreCallException
-import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.coroutines.resume
-
-enum class RunState {
-    STARTED,
-    STARTING,
-    STOPPING,
-    STOPPED,
-}
-
-/** An unavailable tile takes no taps, so a start stays tappable while it waits on a permission dialog. */
-enum class TileState {
-    ACTIVE,
-    INACTIVE,
-    UNAVAILABLE,
-}
-
-internal typealias RunRequest = RunIntentArbiter.Token
-
-internal data class ServiceRuntime(
-    val run: RunId,
-    val options: VpnOptions,
-    val startedAtMillis: Long,
-    val satisfiedBy: RunRequest?,
-) {
-    val observation: RunObservation
-        get() = RunObservation(options, startedAtMillis)
-}
-
-internal const val MISSING_CONFIG_MESSAGE = "No configuration found."
-internal const val INVALID_CONFIG_MESSAGE = "Invalid configuration."
-internal const val VPN_PERMISSION_MESSAGE = "VPN permission required."
-internal const val START_FAILED_MESSAGE = "Failed to start service."
 
 private typealias OpenRun = suspend (RunRequest, VpnOptions, StartKind, StoredState?) -> Unit
 
-private enum class StartKind {
-    START,
-    RESTART,
-}
-
-internal sealed class ServiceFailure(val code: String) {
-    data object VpnPermission : ServiceFailure("vpn_permission")
-    data object Start : ServiceFailure("service")
-    class Tun(val message: String) : ServiceFailure("tun")
-}
+private enum class StartKind { START, RESTART }
 
 /**
  * Callers request a transition; the newest request always wins. No step assigns [runState]:
@@ -89,7 +45,8 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     private val mutableTileState = MutableStateFlow(TileState.INACTIVE)
     private val transitionLock = Mutex()
     private val startPreparationLock = Mutex()
-    private val sharedStateLock = Any()
+    private val settings = ServiceSettings(host)
+    private val sharedState get() = settings.current
 
     /** Guards taking a new intent against everything that decides which run answers it. */
     private val runLock = Any()
@@ -99,29 +56,24 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     var runtime: ServiceRuntime? = null
         private set
 
-    private var synced: SharedState? = null
-
-    @Volatile
-    private var sharedState = SharedState()
-
     private var ssidKnown = false
-
     private var currentSsid: String? = null
 
     @Volatile
     private var coreReady = false
 
     private var pendingConsent: VpnConsentRequest? = null
+    private var pausedRun: RunId? = null
+    private var standbyRetry: Job? = null
+    private var retries = 0
 
     @Volatile
     private var transition: RunState? = null
 
     val runState = mutableRunState.asStateFlow()
-
     val tileState = mutableTileState.asStateFlow()
 
-    val isRunRequested: Boolean
-        get() = arbiter.isRunningRequested
+    val isRunRequested: Boolean get() = arbiter.isRunningRequested
 
     private sealed interface Delivery {
         data object Offered : Delivery
@@ -140,7 +92,10 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     )
 
     // Publish the job with its request under runLock, then start it outside the lock.
-    private fun <T> Command.submit(block: suspend () -> T): Deferred<T> {
+    private fun <T> Command.submit(block: suspend () -> T): Deferred<T> =
+        tracked(block).also { delivery = Delivery.Submitted(it) }
+
+    private fun <T> tracked(block: suspend () -> T): Deferred<T> {
         outstanding++
         return host.scope.async(start = CoroutineStart.LAZY) {
             try {
@@ -151,7 +106,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
                     publish()
                 }
             }
-        }.also { delivery = Delivery.Submitted(it) }
+        }
     }
 
     private var command: Command? = null
@@ -194,27 +149,9 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     fun handleStartAction() = systemAction(true)
     fun handleStopAction() = systemAction(false)
     fun handleToggleAction() = systemAction(null)
-
     fun handleBootCompleted() = systemAction(true, ::boot)
 
-    private fun isSsidExcluded(
-        ssid: String? = currentSsid,
-        state: SharedState = sharedState,
-    ): Boolean = ssid != null && state.excludeSSIDs.contains(ssid)
-
-    private fun launchTracked(block: suspend () -> Unit): Job {
-        outstanding++
-        return host.scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                block()
-            } finally {
-                synchronized(runLock) {
-                    outstanding--
-                    publish()
-                }
-            }
-        }
-    }
+    private fun isSsidExcluded(): Boolean = currentSsid in sharedState.excludeSSIDs
 
     private fun systemAction(running: Boolean?, open: OpenRun = ::ordinary): Deferred<Unit> {
         var wake: ServiceChannel? = null
@@ -226,6 +163,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
             val isPaused = !isRunRequested && prior?.delivery is Delivery.Paused
             val start = running ?: !(isRunRequested || isPaused)
             if (start) {
+                if (host.developerBuild && channel == null) return CompletableDeferred(Unit)
                 if (open == ::boot && (isRunRequested || prior != null)) return CompletableDeferred(Unit)
                 if (isRunRequested && prior?.open != ::boot) return CompletableDeferred(Unit)
             } else if (!isRunRequested && prior == null) return CompletableDeferred(Unit)
@@ -235,7 +173,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
                     val cmd = Command(channel, channel?.let(::revision), request, open, Delivery.Offered,
                         command?.takeIf { it.channel === channel }?.control)
                     command = cmd
-                    if (channel == null) native = cmd.submit { startFromPreferences(request, open) }
+                    if (channel == null) native = cmd.submit { startNatively(request, open, needSetup = true) }
                 } else stopping = prior.retirement(request)
             }
         }
@@ -279,7 +217,9 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     }
 
     fun handleBroadcast(action: BroadcastAction, extra: (String) -> Long?) = when (action) {
-        BroadcastAction.VPN_START_REQUESTED -> handleStartAction()
+        BroadcastAction.VPN_START_REQUESTED -> if (host.developerBuild) {
+            host.scope.async { transitionLock.withLock { runner.stopUnboundVpn() } }
+        } else handleStartAction()
         BroadcastAction.VPN_REVOKED -> runIdOf(extra)?.let { handleRevoke(it) } ?: CompletableDeferred(Unit)
     }
 
@@ -287,6 +227,9 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
 
     private fun handleRevoke(run: RunId, fault: ServiceFailure.Tun? = null): Deferred<Unit> {
         val (stopped, binding) = synchronized(runLock) {
+            if (fault == null && pausedRun == run && currentCommand()?.delivery is Delivery.Paused) {
+                return handleStopAction()
+            }
             // The system revokes and detaches the tunnel before broadcasting. A Core fault still has its run.
             val candidate = if (fault == null) runtime else liveRuntime()
             val revoked = candidate?.takeIf { it.run == run } ?: return CompletableDeferred(Unit)
@@ -343,8 +286,8 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         return stopping.also { it.start() }
     }
 
-    private fun issue(channel: ServiceChannel, revision: Int, running: Boolean, open: OpenRun): RunRequest =
-        replace(running).also { command = Command(channel, revision, it, open) }
+    private fun issue(channel: ServiceChannel, revision: Int, open: OpenRun): RunRequest =
+        replace(true).also { command = Command(channel, revision, it, open) }
 
     private fun claimRestore(channel: ServiceChannel, revision: Int, autoRun: Boolean): Long? {
         var time = 0L
@@ -355,20 +298,20 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
                     command = Command(channel, revision, prior.request, prior.open, Delivery.Paused)
                     return@change prior.request
                 }
-                return@change issue(channel, revision, true, prior.open)
+                return@change issue(channel, revision, prior.open)
             }
             val live = liveRuntime()
             if (isRunRequested && live?.satisfiedBy !== arbiter.current() ||
                 !isRunRequested && (!autoRun || prior != null)
             ) return null
             time = live?.startedAtMillis ?: 0L
-            issue(channel, revision, true, ::ordinary)
+            issue(channel, revision, ::ordinary)
         }
         return time
     }
 
     fun claimStart(channel: ServiceChannel, revision: Int) {
-        change { issue(channel, revision, true, ::ordinary) }
+        change { issue(channel, revision, ::ordinary) }
     }
 
     fun take(channel: ServiceChannel, revision: Int): Boolean = synchronized(runLock) {
@@ -380,33 +323,23 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     }
 
     fun pause(channel: ServiceChannel, revision: Int, expected: Int?): Boolean {
-        var work: Job? = null
         change {
             val previous = currentCommand()
             if (!previous.accepts(channel, expected)) return false
             coreReady = true
-            val open = requireNotNull(previous).open
-            replace(false).also { req ->
-                command = Command(channel, revision, req, open, Delivery.Paused)
-                work = launchTracked { enterStandbyAndStopActive(req, previous) }
-            }
-        }
-        work?.start()
+            val req = replace(false)
+            command = Command(channel, revision, req, requireNotNull(previous).open, Delivery.Paused)
+            tracked { enterStandbyAndStopActive(req, previous) }
+        }.start()
         return true
     }
 
-    fun resume(channel: ServiceChannel, revision: Int, expected: Int?) = reissue(channel, revision, expected, true)
-
-    private fun reissue(channel: ServiceChannel, revision: Int, expected: Int?, running: Boolean): Boolean {
-        var stopping: Deferred<Boolean>? = null
+    fun resume(channel: ServiceChannel, revision: Int, expected: Int?): Boolean {
         change {
             val previous = currentCommand()
-            if (!previous.accepts(channel, expected)) return false
-            issue(channel, revision, running, requireNotNull(previous).open).also {
-                if (!running) stopping = previous.retirement(it)
-            }
+            if (!previous.accepts(channel, expected) || isSsidExcluded()) return false
+            issue(channel, revision, requireNotNull(previous).open)
         }
-        stopping?.start()
         return true
     }
 
@@ -437,29 +370,22 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         revision: Int,
         deliver: Boolean,
     ): Deferred<Unit> {
-        var standbyWork: Job? = null
-        val result: Deferred<Unit> = synchronized(runLock) {
+        val result = synchronized(runLock) {
             val cmd = currentCommand()
             val eligible = cmd?.channel === channel && cmd.revision == revision && when (cmd.delivery) {
                 Delivery.Preparing -> cmd.request.running
                 Delivery.Paused -> deliver
                 else -> false
             }
-            if (!eligible || cmd == null) {
-                return CompletableDeferred(Unit)
-            }
+            if (!eligible) return CompletableDeferred(Unit)
             if (deliver) {
                 coreReady = true
-                if (isSsidExcluded()) {
-                    val req = if (cmd.request.running) replace(false) else cmd.request
-                    val paused = Command(channel, revision, req, cmd.open, Delivery.Paused, cmd.control)
-                    command = paused
+                if (isSsidExcluded() || cmd.delivery is Delivery.Paused &&
+                    !ssidKnown && sharedState.excludeSSIDs.isNotEmpty()
+                ) {
+                    val work = pauseForPolicy(cmd)
                     publish()
-                    val job = launchTracked { enterStandbyAndStopActive(req, cmd) }
-                    standbyWork = job
-                    val done = CompletableDeferred<Unit>()
-                    job.invokeOnCompletion { done.complete(Unit) }
-                    return@synchronized done
+                    return@synchronized work
                 }
             }
             val request = if (cmd.delivery is Delivery.Paused) replace(true) else cmd.request
@@ -472,32 +398,17 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
                 if (transitionLock.withLock { adopt(request, options) }) return@submit
                 if (options == null) abandon(request)
                 else start(request, options, StartKind.START, open)
-            }.also { standbyWork = it }
+            }
         }
-        standbyWork?.start()
-        return result
+        return result.also { it.start() }
     }
 
     private fun liveRuntime() = runtime?.takeIf { it.satisfiedBy != null && runner.holds(it.run) }
 
-    fun hydrateStoredPolicy() {
-        val stored = runCatching { host.loadStoredState().shared }.getOrNull() ?: return
-        val ssids = synchronized(sharedStateLock) {
-            if (synced != null) return
-            if (sharedState.excludeSSIDs.isEmpty() && stored.excludeSSIDs.isNotEmpty()) {
-                sharedState = sharedState.copy(
-                    excludeSSIDs = stored.excludeSSIDs,
-                    suspendedText = stored.suspendedText,
-                )
-                publishSharedState()
-            }
-            sharedState.excludeSSIDs
-        }
-        host.updateExcludeSsids(ssids)
-    }
+    fun hydrateStoredPolicy() = settings.hydrateStoredPolicy()
 
     fun onSsidChanged(ssid: String?) {
-        val work = synchronized(runLock) {
+        val work = change {
             if (ssidKnown && currentSsid == ssid) return
             ssidKnown = true
             currentSsid = ssid
@@ -507,134 +418,108 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     }
 
     private fun planOnDemandLocked(): Job? {
-        val active = currentCommand()
+        val active = currentCommand() ?: return null
         val live = liveRuntime()
         if (isSsidExcluded()) {
-            if (active?.delivery is Delivery.Paused || (!isRunRequested && live == null)) {
+            if (active.delivery is Delivery.Paused || (!isRunRequested && live == null)) return null
+            if (active.channel != null && active.delivery !is Delivery.Submitted && live == null) {
                 return null
             }
-            if (active != null && active.channel != null && active.delivery !is Delivery.Submitted && live == null) {
-                return null
-            }
-            val req = replace(false)
-            command = Command(
-                active?.channel,
-                active?.revision,
-                req,
-                active?.open ?: ::ordinary,
-                Delivery.Paused,
-                active?.control,
-            )
-            publish()
-            return launchTracked { enterStandbyAndStopActive(req, active) }
+            return pauseForPolicy(active)
         }
-        val paused = active?.takeIf { it.delivery is Delivery.Paused } ?: return null
-        val req = replace(true)
-        val cmd = Command(
-            paused.channel,
-            paused.revision,
-            req,
-            paused.open,
-            Delivery.Preparing,
-            paused.control,
-        )
+        if (active.delivery !is Delivery.Paused) return null
+        val request = replace(true)
+        val cmd = Command(active.channel, active.revision, request, active.open, control = active.control)
         command = cmd
-        publish()
-        return cmd.submit { resumeNatively(req, paused.open) }
+        return cmd.submit { startNatively(request, active.open, needSetup = !coreReady) }
     }
 
-    private suspend fun enterStandbyAndStopActive(pauseRequest: RunRequest, prior: Command?) {
-        val dropStandby = transitionLock.withLock {
-            if (!isCurrent(pauseRequest)) {
-                return@withLock synchronized(runLock) {
-                    !isRunRequested && currentCommand()?.delivery !is Delivery.Paused
-                }
-            }
-            runner.startStandby()
+    private fun pauseForPolicy(prior: Command): Deferred<Unit> {
+        val request = if (prior.request.running) replace(false) else prior.request
+        command = Command(prior.channel, prior.revision, request, prior.open, Delivery.Paused, prior.control)
+        return tracked { enterStandbyAndStopActive(request, prior) }
+    }
+
+    private suspend fun enterStandbyAndStopActive(request: RunRequest, prior: Command) {
+        transitionLock.withLock {
+            if (!isCurrent(request)) return
+            attemptStandby(request)
             if (runtime != null || runner.bindingIdentity != null) {
                 stopLocked()
-            } else if (prior != null && prior.request.running && prior.delivery !is Delivery.Submitted) {
+            } else if (prior.request.running) {
                 stopService()
-            }
-            publish()
-            synchronized(runLock) {
-                !isRunRequested && currentCommand()?.delivery !is Delivery.Paused
-            }
-        }
-        if (dropStandby) {
-            transitionLock.withLock {
-                if (synchronized(runLock) { !isRunRequested && currentCommand()?.delivery !is Delivery.Paused }) {
-                    runner.stopStandby()
-                }
             }
         }
     }
 
-    private suspend fun resumeNatively(request: RunRequest, open: OpenRun) {
+    private suspend fun attemptStandby(request: RunRequest) {
+        val result = runner.startStandby(::standbyLost)
+        synchronized(runLock) {
+            if (!isCurrent(request)) return
+            standbyRetry = null
+            if (result.isFailure) standbyFailed(request)
+            else {
+                failure = null
+                publish()
+            }
+        }
+    }
+
+    private fun standbyLost(owner: Any) {
+        host.scope.launch {
+            transitionLock.withLock {
+                if (runner.stopStandby(owner)) standbyFailed(arbiter.current())
+            }
+        }
+    }
+
+    private fun standbyFailed(request: RunRequest) {
+        val retry = synchronized(runLock) {
+            if (!isCurrent(request) || currentCommand()?.delivery !is Delivery.Paused) return
+            failure = ServiceFailure.Start
+            publish()
+            if (retries >= 2 || standbyRetry != null) return
+            val backoff = if (retries++ == 0) 1_000L else 3_000L
+            host.scope.launch(start = CoroutineStart.LAZY) {
+                delay(backoff)
+                transitionLock.withLock {
+                    if (!isCurrent(request)) return@withLock
+                    attemptStandby(request)
+                }
+            }.also { standbyRetry = it }
+        }
+        retry.start()
+    }
+
+    private suspend fun startNatively(request: RunRequest, open: OpenRun, needSetup: Boolean) {
         if (!isCurrent(request)) return abandon(request)
-        val needSetup = !coreReady
         val state = if (needSetup || sharedState.vpnOptions == null) {
             try {
-                host.loadStoredState().let { stored ->
-                    stored.copy(shared = restoreSharedState(stored.shared))
-                }
+                settings.restore()
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 host.log("Unable to restore service state: $error")
                 return abandon(request)
             }
         } else null
-        val pauseWork = synchronized(runLock) {
-            if (!isCurrent(request)) return@synchronized null
-            if (!isSsidExcluded(currentSsid, state?.shared ?: sharedState)) return@synchronized null
-            val active = currentCommand()
-            val req = replace(false)
-            command = Command(
-                active?.channel,
-                active?.revision,
-                req,
-                open,
-                Delivery.Paused,
-                active?.control,
-            )
-            publish()
-            launchTracked { enterStandbyAndStopActive(req, active) }
-        }
-        if (pauseWork != null) {
-            pauseWork.start()
-            return
-        }
         val options = (state?.shared ?: sharedState).vpnOptions
         if (options == null) {
             host.showToast(MISSING_CONFIG_MESSAGE)
-            abandon(request)
-            return
+            return abandon(request)
         }
+        val pause = synchronized(runLock) {
+            if (isCurrent(request) && isSsidExcluded()) {
+                pauseForPolicy(requireNotNull(currentCommand())).also { publish() }
+            } else null
+        }
+        if (pause != null) return pause.await()
         start(request, options, StartKind.START, open, state.takeIf { needSetup })
     }
 
     fun applySharedState(state: SharedState) {
-        val work = synchronized(sharedStateLock) {
-            val excludeChanged = sharedState.excludeSSIDs != state.excludeSSIDs
-            synced = state
-            sharedState = state
-            publishSharedState()
-            if (excludeChanged) {
-                synchronized(runLock) { if (ssidKnown) planOnDemandLocked() else null }
-            } else {
-                null
-            }
-        }
-        host.updateExcludeSsids(state.excludeSSIDs)
-        work?.start()
+        if (settings.sync(state)) change { if (ssidKnown) planOnDemandLocked() else null }?.start()
     }
-
-    // The preferences are saved a second after a sync, so a sync wins over them.
-    private fun restoreSharedState(stored: SharedState): SharedState =
-        synchronized(sharedStateLock) {
-            sharedState = synced ?: stored
-            publishSharedState()
-            sharedState
-        }
 
     private fun adopt(request: RunRequest, options: VpnOptions?): Boolean = synchronized(runLock) {
         val live = liveRuntime() ?: return false
@@ -653,37 +538,6 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         }
     }
 
-    // The intent is claimed before the Core is set up, so a second action that lands meanwhile
-    // toggles this start off instead of racing a second setup against it.
-    private suspend fun startFromPreferences(request: RunRequest, open: OpenRun) {
-        if (!isCurrent(request)) return abandon(request)
-        val state = try {
-            host.loadStoredState().let { stored -> stored.copy(shared = restoreSharedState(stored.shared)) }
-        } catch (error: Exception) {
-            host.log("Unable to restore service state: $error")
-            return abandon(request)
-        }
-        val options = state.shared.vpnOptions
-        if (options == null) {
-            host.showToast(MISSING_CONFIG_MESSAGE)
-            abandon(request)
-            return
-        }
-        val pauseWork = synchronized(runLock) {
-            if (!isCurrent(request) || !isSsidExcluded(currentSsid, state.shared)) return@synchronized null
-            val active = currentCommand()
-            val req = replace(false)
-            command = Command(null, null, req, open, Delivery.Paused)
-            publish()
-            launchTracked { enterStandbyAndStopActive(req, active) }
-        }
-        if (pauseWork != null) {
-            pauseWork.start()
-            return
-        }
-        start(request, options, StartKind.START, open, state)
-    }
-
     private suspend fun boot(
         request: RunRequest, options: VpnOptions, kind: StartKind, state: StoredState?,
     ) {
@@ -697,15 +551,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     ) {
         if (state != null && !setupCore(request, state)) return abandon(request)
         if (!isCurrent(request)) return abandon(request)
-        val app = host.app()
-        if (app != null) {
-            val allowed = CompletableDeferred<Boolean>()
-            app.requestNotificationPermission { permitted ->
-                if (permitted && isCurrent(request)) app.requestLocalNetworkPermission { allowed.complete(true) }
-                else allowed.complete(false)
-            }
-            if (!allowed.await()) return abandon(request)
-        }
+        if (!host.requestPermissions { isCurrent(request) }) return abandon(request)
         startPreparationLock.withLock {
             if (!isCurrent(request)) return@withLock abandon(request)
             if (!prepareVpn(request, ServiceMode.of(options))) {
@@ -716,36 +562,11 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         }
     }
 
-    private fun publishSharedState() {
-        host.updateNotificationParams(notificationParams(sharedState))
-        host.updateMitm(sharedState.mitm)
-    }
-
     private suspend fun setupCore(request: RunRequest, state: StoredState): Boolean {
         if (!transitionLock.withLock { isCurrent(request) }) return false
-        host.showToast(state.shared.startTip)
-        return host.quickSetup(
-            initParams(host.homeDirPath, host.sdkInt),
-            Gson().toJson(replayOf(state, host.platformSecrets())),
-        ).fold(
-            onSuccess = {
-                coreReady = true
-                true
-            },
-            onFailure = { error ->
-                host.log("Unable to set up core: $error")
-                if ((error as? CoreCallException)?.nothingSaved == true) {
-                    host.showToast(MISSING_CONFIG_MESSAGE)
-                } else {
-                    showConfigError(error.message)
-                }
-                false
-            },
-        )
-    }
-
-    private fun showConfigError(message: String?) {
-        host.showToast(message?.takeIf { it.isNotBlank() } ?: INVALID_CONFIG_MESSAGE)
+        if (!settings.setupCore(state)) return false
+        coreReady = true
+        return true
     }
 
     private suspend fun start(
@@ -786,14 +607,10 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     private suspend fun startRun(request: RunRequest, options: VpnOptions): Boolean {
         if (!isCurrent(request)) return false
         val startedAt = System.currentTimeMillis()
-        val started = runner.start(options, admitted = { isCurrent(request) }) { run ->
+        val started = runner.start(options, listen = !host.developerBuild, admitted = { isCurrent(request) }) { run ->
             commit(ServiceRuntime(run, options, startedAt, request))
         }
-        if (started) {
-            runner.stopStandby()
-        } else {
-            dropRuntime()
-        }
+        if (started) runner.stopStandby() else dropRuntime()
         return started
     }
 
@@ -828,9 +645,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         val keepStandby = synchronized(runLock) {
             isRunRequested || currentCommand()?.delivery is Delivery.Paused
         }
-        if (!keepStandby) {
-            runner.stopStandby()
-        }
+        if (!keepStandby) runner.stopStandby()
     }
 
     private suspend fun stopLocked() = transitioning(RunState.STOPPING) { stopService() }
@@ -908,10 +723,10 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         val owner = active?.takeIf { it.delivery != Delivery.Offered && it.channel != null }?.control
         val idle = state == RunState.STOPPED && runtime == null && transition == null &&
             runner.bindingIdentity == null && outstanding == 0
-        val problem = failure?.takeIf { command?.channel != null }
+        val problem = failure?.takeIf { paused || command?.channel != null }
         publications.value = Observation(
             ++sequence, intent, current.running || paused, paused,
-            state == RunState.STARTED || idle, live?.run, live?.observation, owner,
+            state == RunState.STARTED || idle && !(paused && problem != null), live?.run, live?.observation, owner,
             problem?.code, problem?.let { command?.revision }, problem?.let { command?.control },
             (problem as? ServiceFailure.Tun)?.message,
         )
@@ -924,42 +739,32 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         }
     }
 
-    private suspend fun prepareVpn(request: RunRequest, mode: ServiceMode): Boolean {
-        if (mode == ServiceMode.PROXY) {
-            return true
+    private suspend fun prepareVpn(request: RunRequest, mode: ServiceMode): Boolean =
+        mode == ServiceMode.PROXY || host.prepareVpn { consent ->
+            synchronized(runLock) {
+                isCurrent(request).also { if (it) pendingConsent = consent }
+            }
         }
-        val app = host.app() ?: return host.isVpnPermissionGranted()
-        return suspendCancellableCoroutine { continuation ->
-            val consent = VpnConsentRequest { granted ->
-                if (continuation.isActive) continuation.resume(granted)
-            }
-            val registered = synchronized(runLock) {
-                isCurrent(request).also { current ->
-                    if (current) pendingConsent = consent
-                }
-            }
-            if (!registered) {
-                consent.settle(false)
-                return@suspendCancellableCoroutine
-            }
-            continuation.invokeOnCancellation { consent.settle(false) }
-            app.prepareVpn(consent)
-        }
-    }
 
     private fun replace(running: Boolean): RunRequest {
-        if (!running) {
-            runtime = runtime?.copy(satisfiedBy = null)
-            command?.open = ::ordinary
-        }
+        standbyRetry?.cancel()
+        standbyRetry = null
+        retries = 0
+        pausedRun = runtime?.takeIf { !running && it.satisfiedBy === arbiter.current() }?.run
+        if (!running) runtime = runtime?.copy(satisfiedBy = null)
         failure = null
         intent++
         return arbiter.request(running)
     }
 
-    private inline fun change(take: () -> RunRequest): RunRequest {
+    private inline fun <T> change(take: () -> T): T {
         val (request, withdrawn) = synchronized(runLock) {
+            val previous = arbiter.current()
             val request = take()
+            if (arbiter.isCurrent(previous)) {
+                publish()
+                return request
+            }
             val withdrawn = pendingConsent?.takeIf { it.withdraw() }
             pendingConsent = null
             publish()
@@ -987,22 +792,4 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
     }
 
     private fun isCurrent(request: RunRequest): Boolean = arbiter.isCurrent(request)
-
-    internal companion object {
-        /** The `core.init` params of the Core protocol; the key spelling is its contract. */
-        fun initParams(homeDirPath: String, sdkInt: Int): String = Gson().toJson(
-            mapOf(
-                "home" to homeDirPath,
-                "sdkInt" to sdkInt,
-            ),
-        )
-
-        fun notificationParams(state: SharedState): NotificationParams = NotificationParams(
-            title = state.currentProfileName,
-            stopText = state.stopText,
-            onlyStatisticsProxy = state.onlyStatisticsProxy,
-            showStopAction = state.showStopAction,
-            suspendedText = state.suspendedText,
-        )
-    }
 }

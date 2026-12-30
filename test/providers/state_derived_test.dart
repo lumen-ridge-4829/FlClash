@@ -918,6 +918,7 @@ void main() {
       overrides: [
         profilesProvider.overrideWith(TestProfiles.new),
         isDeveloperBuildProvider.overrideWithValue(true),
+        excludeSSIDsProvider.overrideWithValue(const ['Office']),
       ],
     );
     addTearDown(scoped.dispose);
@@ -937,7 +938,6 @@ void main() {
     scoped
         .read(vpnSettingProvider.notifier)
         .update((state) => state.copyWith(enable: true, systemProxy: true));
-
     scoped
         .read(appSettingProvider.notifier)
         .update((state) => state.copyWith(showTrayTitle: true));
@@ -953,16 +953,16 @@ void main() {
             ),
           ],
         );
-
     final tray = scoped.read(trayStateProvider);
     expect(tray.developerBuild, isTrue);
     expect(tray.showTrayTitle, isTrue);
     expect(tray.hotKeys.keys, [HotAction.view]);
     expect(scoped.read(trayTitleStateProvider).showTrayTitle, isTrue);
     await scoped.read(vpnOptionsProvider.future);
-    final vpnOptions = scoped.read(sharedStateProvider).vpnOptions!;
-    expect(vpnOptions.enable, isFalse);
-    expect(vpnOptions.systemProxy, isFalse);
+    final shared = scoped.read(sharedStateProvider);
+    expect(shared.excludeSSIDs, isEmpty);
+    expect(shared.vpnOptions!.enable, isFalse);
+    expect(shared.vpnOptions!.systemProxy, isFalse);
   });
 
   test('the shared state carries the controller a native start replays, '

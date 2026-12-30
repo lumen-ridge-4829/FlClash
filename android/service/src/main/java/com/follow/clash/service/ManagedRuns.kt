@@ -2,7 +2,9 @@ package com.follow.clash.service
 
 import com.follow.clash.common.RunId
 import com.follow.clash.service.models.VpnOptions
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 interface RunResources {
     fun startModules()
@@ -21,15 +23,49 @@ interface Tunnel {
     fun detach()
 }
 
-/** [end] invalidates the run at once, never waiting for a start in flight, and releases only what it took. */
-class ManagedRuns(private val resources: RunResources) {
+/** The Core has one tunnel across service instances. Only the serial executor touches its owner. */
+internal class TunnelQueue(private val calls: Executor) {
+    private class Attached(val id: RunId, val tunnel: Tunnel)
+
+    private var attached: Attached? = null
+
+    fun attach(id: RunId, tunnel: Tunnel, admitted: () -> Boolean) = submit {
+        if (!admitted()) {
+            tunnel.discard()
+            error("The run ended before its tunnel was handed over")
+        }
+        attached = Attached(id, tunnel)
+        tunnel.attach()
+    }
+
+    fun detach(id: RunId) = calls.execute {
+        val active = attached ?: return@execute
+        if (active.id != id) return@execute
+        attached = null
+        active.tunnel.detach()
+    }
+
+    fun awaitCleanup() = submit {}
+
+    private fun submit(action: () -> Unit) {
+        CompletableFuture.supplyAsync({ runCatching(action) }, calls).join().getOrThrow()
+    }
+}
+
+class ManagedRuns internal constructor(
+    private val resources: RunResources,
+    private val tunnels: TunnelQueue,
+) {
+    constructor(resources: RunResources) : this(resources, TunnelQueue(Executor { it.run() }))
+
     private class Run(val id: RunId) {
+        val held = AtomicBoolean(true)
         var modules = false
-        var tunnel: Tunnel? = null
     }
 
     private val lock = Any()
-    private val current = AtomicReference<Run?>()
+
+    @Volatile
     private var opened: Run? = null
 
     fun start(id: RunId, options: VpnOptions, admitted: () -> Boolean) {
@@ -38,50 +74,35 @@ class ManagedRuns(private val resources: RunResources) {
             synchronized(lock) {
                 opened?.let(::release)
                 opened = run
-                current.set(run)
                 resources.startModules()
                 run.modules = true
             }
             val tunnel = resources.openTunnel(options) ?: return
-            synchronized(lock) {
-                // Taken before the Core has it: a Core that fails to take the descriptor still
-                // leaves the system routing into it, so the failure has to release it too.
-                if (current.get() !== run || !admitted()) {
-                    tunnel.discard()
-                    error("The run ended before its tunnel was handed over")
-                }
-                run.tunnel = tunnel
-                tunnel.attach()
-            }
+            tunnels.attach(id, tunnel) { run.held.get() && admitted() }
+            check(run.held.get()) { "The run ended while its tunnel was being attached" }
         } catch (error: Exception) {
-            current.compareAndSet(run, null)
             synchronized(lock) { release(run) }
             throw error
         }
     }
 
-    fun holds(id: RunId): Boolean = current.get()?.id == id
+    fun holds(id: RunId): Boolean = opened?.let { it.id == id && it.held.get() } == true
 
     fun end(): RunId? {
-        val run = current.getAndSet(null) ?: return null
+        val run = opened ?: return null
+        val wasHeld = run.held.getAndSet(false)
         synchronized(lock) { release(run) }
-        return run.id
+        return run.id.takeIf { wasHeld }
     }
 
     private fun release(run: Run) {
-        if (opened === run) {
-            opened = null
-        }
+        if (opened !== run) return
+        run.held.set(false)
         try {
-            if (run.modules) {
-                run.modules = false
-                resources.stopModules()
-            }
+            if (run.modules) resources.stopModules()
         } finally {
-            run.tunnel?.let { tunnel ->
-                run.tunnel = null
-                tunnel.detach()
-            }
+            tunnels.detach(run.id)
+            opened = null
         }
     }
 }

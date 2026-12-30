@@ -10,6 +10,7 @@ sourceSets.test {
         include(
             "observer/**/*.kt",
             "app/NetworkReportsTest.kt",
+            "com/follow/clash/WifiSsidMonitor.kt",
             "com/follow/clash/plugins/DefaultNetworkWatcher.kt",
             "com/follow/clash/service/NetworkObserver.kt",
             "com/follow/clash/core/*.kt",

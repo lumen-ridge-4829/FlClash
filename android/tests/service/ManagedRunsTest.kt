@@ -4,6 +4,11 @@ import com.follow.clash.common.AccessControlMode
 import com.follow.clash.common.RunId
 import com.follow.clash.service.models.AccessControlProps
 import com.follow.clash.service.models.VpnOptions
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,9 +33,12 @@ private val options = VpnOptions(
 )
 
 private class Resources : RunResources {
-    val events = mutableListOf<String>()
+    val events = CopyOnWriteArrayList<String>()
     var failAttach = false
+    var duringStopModules: () -> Unit = {}
     var duringOpen: () -> Unit = {}
+    var duringAttach: () -> Unit = {}
+    var duringDetach: () -> Unit = {}
 
     override fun startModules() {
         events += "modules up"
@@ -38,6 +46,7 @@ private class Resources : RunResources {
 
     override fun stopModules() {
         events += "modules down"
+        duringStopModules()
     }
 
     override fun openTunnel(options: VpnOptions): Tunnel {
@@ -45,6 +54,7 @@ private class Resources : RunResources {
         return object : Tunnel {
             override fun attach() {
                 events += "attach"
+                duringAttach()
                 check(!failAttach) { "the core is not running" }
             }
 
@@ -54,8 +64,125 @@ private class Resources : RunResources {
 
             override fun detach() {
                 events += "detach"
+                duringDetach()
             }
         }
+    }
+}
+
+class TunnelQueueTest {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val callers = Executors.newCachedThreadPool()
+    private val tunnels = TunnelQueue(worker)
+    private val resources = Resources()
+    private val runs = ManagedRuns(resources, tunnels)
+    private val first = RunId(1, 1)
+    private val second = RunId(1, 2)
+
+    @After
+    fun close() {
+        callers.shutdownNow()
+        worker.shutdownNow()
+    }
+
+    @Test
+    fun `ending a blocked attach revokes ownership immediately and detaches only after the handoff`() {
+        val attaching = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        resources.duringAttach = {
+            attaching.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val start = callers.submit<Result<Unit>> { runCatching { runs.start(first, options) { true } } }
+        assertTrue(attaching.await(5, TimeUnit.SECONDS))
+
+        try {
+            assertEquals(first, callers.submit<RunId?> { runs.end() }.get(2, TimeUnit.SECONDS))
+            assertFalse(runs.holds(first))
+            assertNull(runs.end())
+            assertEquals(listOf("modules up", "attach", "modules down"), resources.events)
+        } finally {
+            release.countDown()
+        }
+        assertTrue(start.get(5, TimeUnit.SECONDS).exceptionOrNull() is IllegalStateException)
+        tunnels.awaitCleanup()
+        assertEquals(listOf("modules up", "attach", "modules down", "detach"), resources.events)
+    }
+
+    @Test
+    fun `a replacement service waits for the previous cleanup and rechecks permission before attaching`() {
+        val submitted = CountDownLatch(3)
+        val queue = TunnelQueue { task ->
+            worker.execute(task)
+            submitted.countDown()
+        }
+        val previous = ManagedRuns(resources, queue)
+        val stopping = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        resources.duringDetach = {
+            stopping.countDown()
+            release.await()
+        }
+        previous.start(first, options) { true }
+        assertEquals(first, callers.submit<RunId?> { previous.end() }.get(2, TimeUnit.SECONDS))
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+
+        val replacement = Resources()
+        val next = ManagedRuns(replacement, queue)
+        val start = callers.submit<Result<Unit>> { runCatching { next.start(second, options) { true } } }
+        try {
+            assertTrue(submitted.await(5, TimeUnit.SECONDS))
+            assertEquals(second, next.end())
+            assertEquals(listOf("modules up", "modules down"), replacement.events)
+        } finally {
+            release.countDown()
+        }
+        assertTrue(start.get(5, TimeUnit.SECONDS).exceptionOrNull() is IllegalStateException)
+        queue.awaitCleanup()
+        assertEquals(listOf("modules up", "modules down", "discard"), replacement.events)
+    }
+
+    @Test
+    fun `an explicit stop racing a revoke observes its cleanup before returning`() {
+        val revoking = CountDownLatch(1)
+        val stopping = CountDownLatch(1)
+        resources.duringStopModules = {
+            revoking.countDown()
+            check(stopping.await(5, TimeUnit.SECONDS))
+        }
+        runs.start(first, options) { true }
+        val revoked = callers.submit<RunId?> { runs.end() }
+        assertTrue(revoking.await(5, TimeUnit.SECONDS))
+        assertFalse(runs.holds(first))
+        val stopped = callers.submit<List<String>> {
+            stopping.countDown()
+            assertNull(runs.end())
+            tunnels.awaitCleanup()
+            resources.events.toList()
+        }
+        assertEquals(first, revoked.get(5, TimeUnit.SECONDS))
+        assertEquals(
+            listOf("modules up", "attach", "modules down", "detach"),
+            stopped.get(5, TimeUnit.SECONDS),
+        )
+    }
+
+    @Test
+    fun `a late cleanup from another service cannot detach the new owner`() {
+        val replacement = Resources()
+        val next = ManagedRuns(replacement, tunnels)
+        runs.start(first, options) { true }
+        next.start(second, options) { true }
+
+        assertEquals(first, runs.end())
+        tunnels.awaitCleanup()
+        assertTrue(next.holds(second))
+        assertEquals(listOf("modules up", "attach"), replacement.events)
+        assertEquals(listOf("modules up", "attach", "modules down"), resources.events)
+
+        assertEquals(second, next.end())
+        tunnels.awaitCleanup()
+        assertEquals(listOf("modules up", "attach", "modules down", "detach"), replacement.events)
     }
 }
 

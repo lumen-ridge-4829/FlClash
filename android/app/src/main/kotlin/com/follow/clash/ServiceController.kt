@@ -15,7 +15,9 @@ import com.follow.clash.service.NetworkObserver
 import com.follow.clash.service.ProxyService
 import com.follow.clash.service.StandbyService
 import com.follow.clash.service.VpnService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -42,7 +44,8 @@ object ServiceController {
                 if (error == null) continuation.resume(Unit) else continuation.resumeWithException(error)
             }
         }
-    }}
+    }
+}
 
 private fun createAndroidServiceSystem(): ServiceSystem = object : ServiceSystem {
     override suspend fun bind(mode: ServiceMode, onLost: (String) -> Unit): ServiceBinding {
@@ -54,28 +57,31 @@ private fun createAndroidServiceSystem(): ServiceSystem = object : ServiceSystem
     }
 
     override fun stopServices() {
-        listOf(VpnService::class.intent, ProxyService::class.intent).forEach { intent ->
-            runCatching { GlobalState.application.stopService(intent) }
-                .onFailure { error ->
-                    GlobalState.log("Unable to stop ${intent.component?.className}: $error")
-                }
+        stopUnboundVpn()
+        stop(ProxyService::class.intent)
+    }
+
+    private fun stop(intent: Intent) {
+        try {
+            GlobalState.application.stopService(intent)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: RuntimeException) {
+            GlobalState.log("Unable to stop ${intent.component?.className}: $error")
         }
     }
+
+    override fun stopUnboundVpn() = stop(VpnService::class.intent)
 
     override fun startListener(): Result<Unit> = Core.startListener()
 
     override fun stopListener() = Core.stopListener()
 
     override suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding {
-        return StandbyServiceBinding(StandbyService::class.intent, onLost).also { it.bind() }
+        return StandbyServiceBinding(StandbyService::class.intent, onLost)
     }
 
-    override fun stopStandbyService() {
-        runCatching { GlobalState.application.stopService(StandbyService::class.intent) }
-            .onFailure { error ->
-                GlobalState.log("Unable to stop standby service: $error")
-            }
-    }
+    override fun stopStandbyService() = stop(StandbyService::class.intent)
 }
 
 private class StandbyServiceBinding(
@@ -83,47 +89,35 @@ private class StandbyServiceBinding(
     private val onDisconnected: (String) -> Unit,
 ) : ServiceConnection, StandbyBinding {
     private val serviceState = MutableStateFlow<Result<StandbyService>?>(null)
-    private var isBound = false
+    private var registered = false
 
-    suspend fun bind() {
+    override suspend fun startStandby() {
         withContext(Dispatchers.Main.immediate) {
-            serviceState.value = null
-            isBound = GlobalState.application.bindService(
+            registered = true
+            check(GlobalState.application.bindService(
                 intent,
                 this@StandbyServiceBinding,
                 Context.BIND_AUTO_CREATE,
-            )
-            check(isBound) { "bindService(StandbyService) failed" }
+            )) { "bindService(StandbyService) failed" }
+            serviceState.filterNotNull().first().getOrThrow().startStandby()
         }
     }
 
-    override suspend fun startStandby() {
-        val service = withTimeout(CONNECTION_TIMEOUT_MILLIS) {
-            serviceState.filterNotNull().first().getOrThrow()
-        }
-        withContext(Dispatchers.Main.immediate) {
-            service.startStandby()
-        }
-    }
-
-    override fun stopStandby() {
-        val service = serviceState.value?.getOrNull() ?: return
-        mainHandler.post {
-            runCatching(service::stopStandby)
-        }
-    }
-
-    override fun unbind() {
-        serviceState.value = null
-        if (!isBound) return
-        isBound = false
-        mainHandler.post {
-            runCatching { GlobalState.application.unbindService(this) }
-                .onFailure { GlobalState.log("Unable to unbind standby service: $it") }
+    override suspend fun release() {
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            if (!registered) return@withContext
+            registered = false
+            try {
+                serviceState.value?.getOrNull()?.stopStandby()
+            } finally {
+                serviceState.value = null
+                GlobalState.application.unbindService(this@StandbyServiceBinding)
+            }
         }
     }
 
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+        if (!registered || serviceState.value != null) return
         runCatching {
             (binder as? StandbyService.LocalBinder)?.service
                 ?: error("Unsupported standby binder")
@@ -147,13 +141,9 @@ private class StandbyServiceBinding(
     }
 
     private fun disconnect(message: String) {
+        if (!registered || serviceState.value?.isFailure == true) return
         serviceState.value = Result.failure(IllegalStateException(message))
         onDisconnected(message)
-    }
-
-    private companion object {
-        const val CONNECTION_TIMEOUT_MILLIS = 5_000L
-        val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     }
 }
 

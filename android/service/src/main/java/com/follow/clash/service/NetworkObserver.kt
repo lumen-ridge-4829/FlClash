@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.system.OsConstants
+import android.util.Log
 import androidx.core.content.getSystemService
 import com.follow.clash.common.GlobalState
 import com.follow.clash.core.Core
@@ -47,9 +48,7 @@ fun dialableAddresses(addresses: List<AssignedAddress>): Set<String> = addresses
 // while stopped, and a `system` nameserver has no upstream until DNS arrives here.
 object NetworkObserver {
 
-    private val connectivity by lazy {
-        GlobalState.application.getSystemService<ConnectivityManager>()
-    }
+    private val connectivity get() = GlobalState.application.getSystemService<ConnectivityManager>()
     private val handler by lazy {
         Handler(HandlerThread("NetworkObserve").apply { start() }.looper)
     }
@@ -58,21 +57,22 @@ object NetworkObserver {
     private var sentDns = listOf<String>()
     private var sentNetwork: Network? = null
     private var started = false
+    private var registrationRetries = 0
+    private var propertiesRetries = 0
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
     @Volatile
     var physical: PhysicalNetwork? = null
         private set
 
+    // A null physical network also precedes the first callback.
+    @Volatile
+    var disconnected = false
+        private set
+
     fun addListener(listener: () -> Unit) = listeners.add(listener)
 
     fun removeListener(listener: () -> Unit) = listeners.remove(listener)
-
-    private val request = NetworkRequest.Builder()
-        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-        .build()
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -80,6 +80,7 @@ object NetworkObserver {
                 if (selected != network) {
                     selected = network
                     properties = null
+                    propertiesRetries = 0
                     schedule()
                 }
             }
@@ -105,11 +106,27 @@ object NetworkObserver {
         }
     }
 
-    @Synchronized
     fun start() {
+        handler.post {
+            if (!started) {
+                handler.removeCallbacks(retryRegistration)
+                registrationRetries = 0
+                register()
+            }
+        }
+    }
+
+    private val retryRegistration = Runnable(::register)
+
+    private fun register() {
         if (started) return
-        runCatching {
+        try {
             val manager = requireNotNull(connectivity)
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                .build()
             // From Android P the app's default can be its own VPN. Ask for the single best underlying network.
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
@@ -118,8 +135,13 @@ object NetworkObserver {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> manager.registerDefaultNetworkCallback(callback, handler)
                 else -> manager.registerDefaultNetworkCallback(callback)
             }
-        }.onSuccess { started = true }
-            .onFailure { error -> GlobalState.log("Unable to observe networks: $error") }
+            started = true
+        } catch (error: Exception) {
+            Log.w("FlClash", "Unable to observe networks: ${error.javaClass.simpleName}")
+            if (registrationRetries < MAX_RETRIES) {
+                handler.postDelayed(retryRegistration, DNS_UPDATE_DELAY_MILLIS shl registrationRetries++)
+            }
+        }
     }
 
     private val update = Runnable(::publish)
@@ -131,13 +153,25 @@ object NetworkObserver {
 
     private fun publish() {
         val network = selected
-        val link = properties ?: network?.let { connectivity?.getLinkProperties(it) }
+        val link = properties ?: network?.let {
+            try {
+                connectivity?.getLinkProperties(it)
+            } catch (error: Exception) {
+                Log.w("FlClash", "Unable to read link properties: ${error.javaClass.simpleName}")
+                null
+            }
+        }
         val next = network?.let { PhysicalNetwork(it, link?.let(::dialableAddresses).orEmpty()) }
         if (next != physical) {
             physical = next
+            disconnected = next == null
             listeners.forEach { it() }
         }
 
+        if (network != null && link == null) {
+            if (propertiesRetries < MAX_RETRIES) schedule(DNS_UPDATE_DELAY_MILLIS shl propertiesRetries++)
+            return
+        }
         val dns = link?.dnsServers.orEmpty().map { it.asSocketAddressText(DNS_PORT) }.distinct()
         val changed = network != null && sentNetwork != null && network != sentNetwork
         if (dns != sentDns || changed) {
@@ -153,6 +187,7 @@ object NetworkObserver {
 
 private const val DNS_PORT = 53
 private const val DNS_UPDATE_DELAY_MILLIS = 200L
+private const val MAX_RETRIES = 3
 
 private fun InetAddress.asSocketAddressText(port: Int): String = when (this) {
     is Inet6Address -> "[$hostAddress]:$port"

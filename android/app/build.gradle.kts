@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -22,7 +23,15 @@ val hasReleaseSigning = releaseStoreFile.exists() &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
+val developerBuild = providers.gradleProperty("dart-defines").orNull
+    ?.split(',')
+    ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+    ?.lastOrNull { it.startsWith("DEVELOPER=") } == "DEVELOPER=true"
+
 android {
+    buildFeatures {
+        buildConfig = true
+    }
     namespace = "com.follow.clash"
     compileSdk = libs.versions.compileSdk.get().toInt()
     ndkVersion = libs.versions.ndkVersion.get()
@@ -33,6 +42,7 @@ android {
     }
 
     defaultConfig {
+        buildConfigField("boolean", "DEVELOPER", developerBuild.toString())
         applicationId = "com.follow.clash.custom"
         minSdk = flutter.minSdkVersion
         targetSdk = libs.versions.targetSdk.get().toInt()
