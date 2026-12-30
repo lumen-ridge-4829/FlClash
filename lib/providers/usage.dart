@@ -56,12 +56,14 @@ String usageShownName(
 typedef UsageTop = ({List<UsageRank> rows, int count});
 
 /// [read] now and after every stored batch, one read at a time.
-Stream<T> _watched<T>(Future<T> Function() read) {
+Stream<T> _watched<T>(Future<T> Function() read, {Stream<void>? events}) {
   StreamSubscription<void>? updates;
   late final StreamController<void> changes;
   changes = StreamController<void>(
     onListen: () {
-      updates = usageDatabase.tableUpdates().listen((_) => changes.add(null));
+      updates = (events ?? usageDatabase.tableUpdates()).listen(
+        (_) => changes.add(null),
+      );
       changes.add(null);
     },
     onCancel: () {
@@ -75,38 +77,167 @@ Stream<T> _watched<T>(Future<T> Function() read) {
 
 /// One sum for each bar of [range].
 @riverpod
-Stream<List<UsageSum>> usageBars(Ref ref, UsageRange range) {
-  return _watched(() async {
-    if (range.period == UsagePeriod.day) {
-      final hours = await usageDatabase.hours(range.from);
+Stream<List<UsageSum>> usageBars(
+  Ref ref,
+  UsageRange range,
+  UsagePageCache cache,
+) {
+  return cache._watch(
+    () => cache._bars?.range == range ? cache._bars?.values : null,
+    (db, current) async {
+      if (range.period == UsagePeriod.day) {
+        final hours = await db.hours(range.from);
+        return [
+          for (var hour = 0; hour < range.barCount; hour++)
+            hours[hour] ?? const UsageSum(),
+        ];
+      }
+      final days = await db.days(range.from, range.to);
       return [
-        for (var hour = 0; hour < range.barCount; hour++)
-          hours[hour] ?? const UsageSum(),
+        for (var index = 0; index < range.barCount; index++)
+          days[usageDay(range.dateOfBar(index))] ?? const UsageSum(),
       ];
-    }
-    final days = await usageDatabase.days(range.from, range.to);
-    return [
-      for (var index = 0; index < range.barCount; index++)
-        days[usageDay(range.dateOfBar(index))] ?? const UsageSum(),
-    ];
-  });
+    },
+    (values) {
+      if (ref.mounted) cache._bars = (range: range, values: values);
+    },
+  );
+}
+
+class UsagePageCache {
+  UsagePageCache() {
+    _bind();
+    usageDatabaseChanges.addListener(_bind);
+  }
+
+  static const _maxRanges = 3;
+  final _ranges = <(int, int), Map<UsageDimension, UsageTop>>{};
+  final _changes = StreamController<void>.broadcast();
+  StreamSubscription<void>? _updates;
+  int _generation = 0;
+  ({UsageRange range, List<UsageSum> values})? _bars;
+  bool? _recorded;
+
+  void _clear() {
+    _generation++;
+    _ranges.clear();
+    _bars = null;
+    _recorded = null;
+  }
+
+  void _invalidate() {
+    _clear();
+    _changes.add(null);
+  }
+
+  void _bind() {
+    _invalidate();
+    unawaited(_updates?.cancel());
+    _updates = usageDatabase.tableUpdates().listen(
+      (_) => _invalidate(),
+      onDone: () {
+        _clear();
+        _updates = null;
+      },
+    );
+  }
+
+  void dispose() {
+    _clear();
+    usageDatabaseChanges.removeListener(_bind);
+    unawaited(_updates?.cancel());
+    _updates = null;
+    unawaited(_changes.close());
+  }
+
+  UsagePageCache retain(UsageRange range, int from, int to) {
+    final next = UsagePageCache();
+    final key = (from, to);
+    final tops = _ranges[key];
+    if (tops != null) next._ranges[key] = tops;
+    if (_bars?.range == range) next._bars = _bars;
+    next._recorded = _recorded;
+    return next;
+  }
+
+  bool? get cachedRecorded => _recorded;
+
+  bool matchesSnapshot(
+    int from,
+    int to,
+    List<UsageSum> bars,
+    List<UsageTop> tops,
+  ) {
+    final current = _ranges[(from, to)];
+    return _bars?.values == bars &&
+        current != null &&
+        current.length == tops.length &&
+        tops.every(current.containsValue);
+  }
+
+  Stream<T> _watch<T extends Object>(
+    T? Function() lookup,
+    Future<T?> Function(UsageDatabase db, bool Function() current) read,
+    void Function(T value) store,
+  ) {
+    return _watched<T?>(() async {
+      if (_updates == null) return null;
+      final hit = lookup();
+      if (hit != null) return hit;
+      final generation = _generation;
+      final db = usageDatabase;
+      bool current() =>
+          _updates != null &&
+          generation == _generation &&
+          identical(db, usageDatabase);
+      try {
+        final value = await read(db, current);
+        if (value == null || !current()) return null;
+        store(value);
+        return value;
+      } catch (_) {
+        if (current()) rethrow;
+        return null;
+      }
+    }, events: _changes.stream).where((value) => value != null).cast<T>();
+  }
+
+  Stream<UsageTop> _top(UsageDimension dimension, int from, int to) {
+    final key = (from, to);
+    return _watch<UsageTop>(
+      () {
+        final range = _ranges.remove(key);
+        if (range == null) return null;
+        _ranges[key] = range;
+        return range[dimension];
+      },
+      (db, current) async {
+        final rows = await db.ranking(dimension, from, to, limit: _topCount);
+        if (!current()) return null;
+        final count = rows.length < _topCount
+            ? rows.length
+            : await db.nameCount(dimension, from, to);
+        return (rows: List<UsageRank>.unmodifiable(rows), count: count);
+      },
+      (top) {
+        if (dimension == UsageDimension.host) return;
+        final values = _ranges.remove(key) ?? {};
+        values[dimension] = top;
+        _ranges[key] = values;
+        if (_ranges.length > _maxRanges) _ranges.remove(_ranges.keys.first);
+      },
+    );
+  }
 }
 
 @riverpod
-Stream<UsageTop> usageTop(Ref ref, UsageDimension dimension, int from, int to) {
-  return _watched(() async {
-    final rows = await usageDatabase.ranking(
-      dimension,
-      from,
-      to,
-      limit: _topCount,
-    );
-    final count = rows.length < _topCount
-        ? rows.length
-        : await usageDatabase.nameCount(dimension, from, to);
-    return (rows: rows, count: count);
-  });
-}
+Stream<UsageTop> usageTop(
+  Ref ref,
+  UsageDimension dimension,
+  int from,
+  int to,
+  UsagePageCache cache,
+) => cache._top(dimension, from, to);
 
 typedef UsageDetail = ({
   UsageSum sum,
@@ -282,4 +413,8 @@ Stream<UsageRecent> usageRecent(Ref ref) {
 }
 
 @riverpod
-Stream<bool> usageRecorded(Ref ref) => _watched(() => usageDatabase.recorded());
+Stream<bool> usageRecorded(Ref ref, UsagePageCache cache) => cache._watch(
+  () => cache._recorded,
+  (db, _) => db.recorded(),
+  (recorded) => cache._recorded = recorded,
+);

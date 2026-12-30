@@ -162,8 +162,8 @@ void main() {
               packageIconSourceProvider.overrideWithValue(null),
               usageActionProvider.overrideWith(_CountingUsageAction.new),
               usageBarsProvider.overrideWith(
-                (_, range) => Stream.value(
-                  List.filled(range.barCount, const UsageSum(proxyDown: 1024)),
+                (_, a) => Stream.value(
+                  List.filled(a.$1.barCount, const UsageSum(proxyDown: 1024)),
                 ),
               ),
               usageTopProvider.overrideWith((_, args) async* {
@@ -764,8 +764,8 @@ void main() {
             packageIconSourceProvider.overrideWithValue(null),
             usageActionProvider.overrideWith(_CountingUsageAction.new),
             usageBarsProvider.overrideWith(
-              (_, range) => Stream.value(
-                List.filled(range.barCount, const UsageSum(proxyDown: 1024)),
+              (_, a) => Stream.value(
+                List.filled(a.$1.barCount, const UsageSum(proxyDown: 1024)),
               ),
             ),
             usageTopProvider.overrideWith((_, args) async* {
