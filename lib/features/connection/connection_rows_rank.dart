@@ -15,6 +15,7 @@ final class _Held {
 // Building a row the list has not built costs most of a frame's budget on a
 // phone, so a ranking brings at most this many in a frame.
 const _unbuiltRowsPerFrame = 1;
+const _maxRankTail = 256;
 
 int _bucketOf(double speed) => speed < 1 ? 0 : (log(speed) / ln2).floor() + 1;
 
@@ -108,14 +109,47 @@ final class _Presentation {
     return order..addAll(added.skip(next));
   }
 
+  int? _tailStart(List<_Held> shown, List<_Held> presented) {
+    final indexes = _indexes;
+    if (indexes == null ||
+        shown.length <= 64 ||
+        presented.length <= 64 ||
+        indexes.length != presented.length ||
+        _builds.isEmpty ||
+        _builds.length > _maxRankTail) {
+      return null;
+    }
+
+    // A scrolled list or a row awaiting disposal can put the last build
+    // far below the leaders, or outside the ranking altogether.
+    final limit = max(0, shown.length - _maxRankTail);
+    var remaining = _builds.length;
+    for (var i = shown.length - 1; i >= limit; i--) {
+      final id = shown[i].info.id;
+      final at = indexes[id];
+      if (at == null ||
+          at < 0 ||
+          at >= presented.length ||
+          presented[at].info.id != id) {
+        return null;
+      }
+      if (_builds.containsKey(id) && --remaining == 0) {
+        return i;
+      }
+    }
+    return null;
+  }
+
   /// [shown], its top as many rows as the list built: built or new rows and
   /// one it has not built, more where closed rows left room. Built rows left
   /// over go right under them, as the list builds every row between two built.
   List<_Held> _stepped(List<_Held> shown, List<_Held> presented) {
     bool built(_Held held) => _builds.containsKey(held.info.id);
-    final room = presented.where(built).length;
-    final presentedIds = HashSet<int>()
-      ..addAll(presented.map((held) => held.info.id));
+    final first = _tailStart(shown, presented);
+    final room = first == null ? presented.where(built).length : _builds.length;
+    final presentedIds = first == null
+        ? (HashSet<int>()..addAll(presented.map((held) => held.info.id)))
+        : null;
     final top = HashSet<_Held>.identity();
     final waiting = <_Held>[];
     var unbuilt = _unbuiltRowsPerFrame;
@@ -123,7 +157,7 @@ final class _Presentation {
       if (top.length == room) {
         break;
       }
-      if (!presentedIds.contains(held.info.id) || built(held)) {
+      if (built(held) || presentedIds?.contains(held.info.id) == false) {
         top.add(held);
       } else if (unbuilt > 0) {
         unbuilt--;
@@ -134,12 +168,17 @@ final class _Presentation {
     }
     top.addAll(waiting.take(room - top.length));
     bool pushedOut(_Held held) => built(held) && !top.contains(held);
-    return [
-      for (final held in shown)
+    final tail = first == null ? shown : shown.getRange(first, shown.length);
+    final ordered = [
+      for (final held in tail)
         if (!top.contains(held) && !pushedOut(held)) held,
-      ...shown.where(pushedOut),
-      ...shown.where(top.contains),
+      ...tail.where(pushedOut),
+      ...tail.where(top.contains),
     ];
+    if (first == null) {
+      return ordered;
+    }
+    return List<_Held>.of(shown, growable: false)..setAll(first, ordered);
   }
 }
 
