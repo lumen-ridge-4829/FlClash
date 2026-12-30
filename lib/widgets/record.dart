@@ -9,33 +9,6 @@ import 'record_label_line.dart';
 
 const _valueGap = 24.0;
 
-class RecordTextStyles {
-  final TextStyle title;
-  final TextStyle primary;
-  final TextStyle secondary;
-
-  const RecordTextStyles._({
-    required this.title,
-    required this.primary,
-    required this.secondary,
-  });
-
-  factory RecordTextStyles.of(BuildContext context) {
-    final colorScheme = context.colorScheme;
-    return RecordTextStyles._(
-      title: AppTextStyle.subheadline
-          .of(context, emphasized: true)
-          .copyWith(color: colorScheme.onSurface),
-      primary: AppTextStyle.subheadline
-          .of(context)
-          .copyWith(color: colorScheme.onSurface),
-      secondary: AppTextStyle.footnote
-          .of(context)
-          .copyWith(color: colorScheme.onSurfaceVariant),
-    );
-  }
-}
-
 const recordListEstimatedExtent = 100.0;
 
 class RecordLabel extends StatelessWidget {

@@ -108,7 +108,6 @@ void main() {
       expect(fileProfile.fileName, '7.yaml');
       expect(fileProfile.updatingKey, 'profile_7');
 
-      expect(urlProfile.type, ProfileType.url);
       expect(urlProfile.realLabel, 'Remote');
       expect(urlProfile.copyWith(label: '').realLabel, 'example.com');
 

@@ -461,16 +461,12 @@ Future<Map<String, FileInfo?>> _loadFileInfos(
     providers: resources.ruleProviders,
     scriptIds: [for (final script in resources.scripts) script.id],
   );
-  final fileInfos = await _readFileInfosInIsolate(query);
+  final fileInfos = await Isolate.run(() => _readFileInfos(query));
   return Map.fromIterables([
     for (final type in GeoResource.values) type.updatingKey,
     for (final provider in resources.ruleProviders) provider.updatingKey,
     for (final script in resources.scripts) script.updatingKey,
   ], fileInfos);
-}
-
-Future<List<FileInfo?>> _readFileInfosInIsolate(_FileInfoQuery query) {
-  return Isolate.run(() => _readFileInfos(query));
 }
 
 List<FileInfo?> _readFileInfos(_FileInfoQuery query) {

@@ -106,7 +106,6 @@ extension _RendererLayout on _CodeFieldRenderer {
     _lineWidthCache.removeWhere(stale);
     _indentGuideCache.removeWhere(stale);
     _viewportGuidesCache = null;
-    _lineIndentCache.removeWhere(stale);
     _bracketCache.clear();
     _invalidateCaret();
   }
@@ -120,7 +119,6 @@ extension _RendererLayout on _CodeFieldRenderer {
     _lineTextCache.clear();
     _lineWidthCache.clear();
     _indentGuideCache.clear();
-    _lineIndentCache.clear();
     _viewportGuidesCache = null;
     _bracketCache.clear();
     _invalidateCaret();
@@ -152,8 +150,6 @@ extension _RendererLayout on _CodeFieldRenderer {
     _lineHeight = fontSize * lineHeightMultiplier;
     _gutterPadding = fontSize;
     _indentWidthCache.clear();
-    _lineNumberCache.clear();
-    _activeLineNumberCache.clear();
     _paragraphStyle = _buildParagraphStyle(
       _textStyle?.fontFamily,
       fontSize,
@@ -364,18 +360,12 @@ extension _RendererLayout on _CodeFieldRenderer {
     return paragraph;
   }
 
-  ({int lineIndex, int columnIndex, Offset offset, double height})
-  _getCaretInfo() {
+  ({Offset offset, double height}) _getCaretInfo() {
     final cursorOffset = controller.selection.extentOffset;
 
     final lineCount = controller.lineCount;
     if (lineCount == 0) {
-      final result = (
-        lineIndex: 0,
-        columnIndex: 0,
-        offset: Offset.zero,
-        height: _lineHeight,
-      );
+      final result = (offset: Offset.zero, height: _lineHeight);
       _caretInfoCache[cursorOffset] = result;
       return result;
     }
@@ -416,8 +406,6 @@ extension _RendererLayout on _CodeFieldRenderer {
     }
 
     final result = (
-      lineIndex: lineIndex,
-      columnIndex: columnIndex,
       offset: Offset(caretX, lineY + caretYInLine),
       height: _lineHeight,
     );
@@ -923,15 +911,9 @@ extension _RendererLayout on _CodeFieldRenderer {
     pruneIntKeyed(_lineTextCache);
     pruneIntKeyed(_lineWidthCache);
     pruneIntKeyed(_paragraphCache);
-    pruneIntKeyed(_lineIndentCache);
+    pruneIntKeyed(_indentGuideCache);
     for (final offsetKeyed in [_bracketCache, _caretInfoCache]) {
       if (shouldPrune(offsetKeyed)) offsetKeyed.clear();
-    }
-
-    if (_indentGuideCache.length > maxLineBoundedCacheEntries) {
-      _indentGuideCache.removeWhere(
-        (line, _) => line < minKeep || line > maxKeep,
-      );
     }
   }
 }

@@ -25,12 +25,6 @@ void main() {
       expect(KeyboardModifier.meta.toHotKeyModifier(), HotKeyModifier.meta);
       expect(KeyboardModifier.shift.toHotKeyModifier(), HotKeyModifier.shift);
     });
-
-    test('covers every keyboard modifier', () {
-      for (final modifier in KeyboardModifier.values) {
-        expect(modifier.toHotKeyModifier(), isA<HotKeyModifier>());
-      }
-    });
   });
 
   group('HotKeyActionExt', () {

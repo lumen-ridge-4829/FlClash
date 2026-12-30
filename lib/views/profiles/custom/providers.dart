@@ -105,7 +105,7 @@ class _ProxyProviderItem extends ConsumerWidget {
     );
   }
 
-  bool _handleSave(WidgetRef ref) {
+  void _handleSave(WidgetRef ref) {
     final options = ref.read(proxyProviderOptionsProvider);
     ref
         .read(profilesProvider.notifier)
@@ -120,7 +120,6 @@ class _ProxyProviderItem extends ConsumerWidget {
             },
           ),
         );
-    return true;
   }
 
   @override
@@ -316,7 +315,7 @@ enum _ProviderOption {
 
 class _ProxyProviderOptionsView extends ConsumerStatefulWidget {
   final String name;
-  final bool Function(WidgetRef ref) onSave;
+  final void Function(WidgetRef ref) onSave;
 
   const _ProxyProviderOptionsView({required this.name, required this.onSave});
 
@@ -341,9 +340,8 @@ class _ProxyProviderOptionsViewState
   }
 
   void _handleSave() {
-    if (widget.onSave(ref)) {
-      context.safeNestedPop();
-    }
+    widget.onSave(ref);
+    context.safeNestedPop();
   }
 
   void _update(

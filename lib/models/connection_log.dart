@@ -543,13 +543,6 @@ class ConnectionLog {
       entries.open[entry.slot] = 0;
       _record(ConnectionChangeKind.removed, id);
     }
-    _forgetLatestIfEmpty();
-  }
-
-  void _forgetLatestIfEmpty() {
-    if (_entries.byId.isEmpty) {
-      _entries.latestStart = null;
-    }
   }
 
   int _takeSlot() {

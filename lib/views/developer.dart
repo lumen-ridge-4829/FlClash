@@ -101,7 +101,7 @@ class DeveloperView extends ConsumerWidget {
     final enable = ref.watch(
       appSettingProvider.select((state) => state.developerMode),
     );
-    return BaseScaffold(
+    return Scaffold(
       title: appLocalizations.developerMode,
       body: SectionsView(
         children: [

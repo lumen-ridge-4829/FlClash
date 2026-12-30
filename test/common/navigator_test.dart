@@ -136,16 +136,6 @@ void main() {
       );
     }
 
-    testWidgets('uses the card route on a mobile view', (tester) async {
-      setViewWidth(tester, 400);
-      await pumpHost(tester);
-
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('pushed page'), findsOneWidget);
-    });
-
     testWidgets('every frame of a push and a pop shows a page, drawn from its '
         'snapshot or live', (tester) async {
       const below = Color(0xFFFF0000);

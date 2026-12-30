@@ -136,68 +136,61 @@ class _PeerSheet extends ConsumerWidget {
     final name = status.nameOf(peer);
     return DetailSheet(
       title: name,
-      child: Builder(
-        builder: (context) => SectionsView(
-          children: [
-            generateSection(
-              last: !peer.online || address == null,
-              items: [
+      child: SectionsView(
+        children: [
+          generateSection(
+            last: !peer.online || address == null,
+            items: [
+              DetailRow.text(
+                title: appLocalizations.deviceName,
+                value: name,
+                copyable: true,
+              ),
+              if (peer.exitOption || status.exitNode == id)
                 DetailRow.text(
-                  title: appLocalizations.deviceName,
-                  value: name,
+                  title: appLocalizations.exitNode,
+                  value: status.exitNode == id
+                      ? appLocalizations.tailnetCurrentExit
+                      : appLocalizations.tailnetExitOption,
+                ),
+              for (final item in peer.addrs)
+                DetailRow.text(
+                  title: appLocalizations.address,
+                  value: item,
                   copyable: true,
                 ),
-                if (peer.exitOption || status.exitNode == id)
-                  DetailRow.text(
-                    title: appLocalizations.exitNode,
-                    value: status.exitNode == id
-                        ? appLocalizations.tailnetCurrentExit
-                        : appLocalizations.tailnetExitOption,
-                  ),
-                for (final item in peer.addrs)
-                  DetailRow.text(
-                    title: appLocalizations.address,
-                    value: item,
-                    copyable: true,
-                  ),
-                if (dnsName.isNotEmpty)
-                  DetailRow.stacked(
-                    title: appLocalizations.domain,
-                    value: dnsName,
-                    copyable: true,
-                  ),
-                if (peer.os.isNotEmpty)
-                  DetailRow.text(
-                    title: appLocalizations.system,
-                    value: peer.os,
-                  ),
-                if (peer.routes.isNotEmpty)
-                  DetailRow.stacked(
-                    title: appLocalizations.subnetRoutes,
-                    value: peer.routes.join('\n'),
-                    copyable: true,
-                  ),
-                if (!peer.online && peer.lastSeen > 0)
-                  DetailRow.text(
-                    title: appLocalizations.status,
-                    value: appLocalizations.lastSeenAt(
-                      _time(peer.lastSeen).show,
-                    ),
-                  ),
-                if (peer.keyExpiry > 0)
-                  DetailRow.text(
-                    title: appLocalizations.keyExpiry,
-                    value: _time(peer.keyExpiry).show,
-                  ),
-              ],
+              if (dnsName.isNotEmpty)
+                DetailRow.stacked(
+                  title: appLocalizations.domain,
+                  value: dnsName,
+                  copyable: true,
+                ),
+              if (peer.os.isNotEmpty)
+                DetailRow.text(title: appLocalizations.system, value: peer.os),
+              if (peer.routes.isNotEmpty)
+                DetailRow.stacked(
+                  title: appLocalizations.subnetRoutes,
+                  value: peer.routes.join('\n'),
+                  copyable: true,
+                ),
+              if (!peer.online && peer.lastSeen > 0)
+                DetailRow.text(
+                  title: appLocalizations.status,
+                  value: appLocalizations.lastSeenAt(_time(peer.lastSeen).show),
+                ),
+              if (peer.keyExpiry > 0)
+                DetailRow.text(
+                  title: appLocalizations.keyExpiry,
+                  value: _time(peer.keyExpiry).show,
+                ),
+            ],
+          ),
+          if (peer.online && address != null)
+            generateSection(
+              last: true,
+              items: [_PingItem(address, key: ValueKey(address))],
             ),
-            if (peer.online && address != null)
-              generateSection(
-                last: true,
-                items: [_PingItem(address, key: ValueKey(address))],
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }

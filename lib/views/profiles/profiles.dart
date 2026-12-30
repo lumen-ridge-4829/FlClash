@@ -94,54 +94,46 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer(
-      builder: (context, ref, _) {
-        final appLocalizations = context.appLocalizations;
-        final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
-        final state = ref.watch(profilesStateProvider);
-        final spacing = cardSpacingOf(context, ref.watch(viewModeProvider));
-        final picker = widget.picker;
-        final isMobile =
-            getViewMode(MediaQuery.sizeOf(context).width) == ViewMode.mobile;
-        final refresh = !picker && state.profiles.isNotEmpty;
-        final refreshing =
-            refresh && ref.watch(loadingProvider(LoadingTag.profilesRefresh));
-        final grid = _ProfilesGrid(
-          profiles: state.profiles,
-          currentProfileId: state.currentProfileId,
-          spacing: spacing,
-          picker: picker,
-          refreshing: refreshing,
-          onRefresh: isMobile && refresh ? _update : null,
-        );
-        return Scaffold(
-          isLoading: isLoading || (!isMobile && refreshing),
-          title: appLocalizations.profiles,
-          iconActions: picker
-              ? const []
-              : _buildActions(state.profiles, isMobile),
-          actions: state.profiles.isEmpty || picker
-              ? null
-              : [_addButton(isMobile)],
-          body: NullStatusSwitcher(
-            isEmpty: state.profiles.isEmpty,
-            nullStatus: NullStatus(
-              label: appLocalizations.nullTip(appLocalizations.profiles),
-              description: appLocalizations.nullProfileDesc,
-              illustration: NullStatusIllustration.profile,
-              action: AddProfileMenu(
-                builder: (open) => TonalButton(
-                  size: TonalButtonSize.bar,
-                  glyph: AppGlyphs.addCircle,
-                  label: appLocalizations.addProfile,
-                  onPressed: open,
-                ),
-              ),
+    final appLocalizations = context.appLocalizations;
+    final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
+    final state = ref.watch(profilesStateProvider);
+    final spacing = cardSpacingOf(context, ref.watch(viewModeProvider));
+    final picker = widget.picker;
+    final isMobile =
+        getViewMode(MediaQuery.sizeOf(context).width) == ViewMode.mobile;
+    final refresh = !picker && state.profiles.isNotEmpty;
+    final refreshing =
+        refresh && ref.watch(loadingProvider(LoadingTag.profilesRefresh));
+    final grid = _ProfilesGrid(
+      profiles: state.profiles,
+      currentProfileId: state.currentProfileId,
+      spacing: spacing,
+      picker: picker,
+      refreshing: refreshing,
+      onRefresh: isMobile && refresh ? _update : null,
+    );
+    return Scaffold(
+      isLoading: isLoading || (!isMobile && refreshing),
+      title: appLocalizations.profiles,
+      iconActions: picker ? const [] : _buildActions(state.profiles, isMobile),
+      actions: state.profiles.isEmpty || picker ? null : [_addButton(isMobile)],
+      body: NullStatusSwitcher(
+        isEmpty: state.profiles.isEmpty,
+        nullStatus: NullStatus(
+          label: appLocalizations.nullTip(appLocalizations.profiles),
+          description: appLocalizations.nullProfileDesc,
+          illustration: NullStatusIllustration.profile,
+          action: AddProfileMenu(
+            builder: (open) => TonalButton(
+              size: TonalButtonSize.bar,
+              glyph: AppGlyphs.addCircle,
+              label: appLocalizations.addProfile,
+              onPressed: open,
             ),
-            child: grid,
           ),
-        );
-      },
+        ),
+        child: grid,
+      ),
     );
   }
 }
@@ -410,8 +402,7 @@ class ProfileItem extends ConsumerWidget {
         profile.exportFileName,
         mFile.readAsBytesSync(),
       );
-      if (value == null) return false;
-      return true;
+      return value != null;
     }, title: appLocalizations.tip);
     if (res == true && context.mounted) {
       dialogs.showBanner(
@@ -421,17 +412,9 @@ class ProfileItem extends ConsumerWidget {
     }
   }
 
-  void _handlePushGenProfilePage(BuildContext context, int id) {
-    BaseNavigator.push(context, ExtendView(profileId: id));
-  }
-
-  void _handlePushCustomProfilePage(BuildContext context, int id) {
-    BaseNavigator.push(context, CustomProfileView(profileId: id));
-  }
-
   void _handleEdit(BuildContext context) {
     if (profile.type == ProfileType.custom) {
-      _handlePushCustomProfilePage(context, profile.id);
+      BaseNavigator.push(context, CustomProfileView(profileId: profile.id));
     } else {
       unawaited(showEditProfile(context, profile));
     }
@@ -467,7 +450,7 @@ class ProfileItem extends ConsumerWidget {
           glyph: AppGlyphs.puzzle,
           label: appLocalizations.extend,
           onPressed: () {
-            _handlePushGenProfilePage(context, profile.id);
+            BaseNavigator.push(context, ExtendView(profileId: profile.id));
           },
         ),
       if (isUrl)

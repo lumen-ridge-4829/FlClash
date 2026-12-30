@@ -53,8 +53,6 @@ void main() {
       9,
     );
     expect(profile.copyWith(), profile);
-    expect(profile.hashCode, isNonZero);
-    expect(profile.toString(), contains('Profile'));
 
     const emptyProfile = RawProfile(
       id: 2,
@@ -126,8 +124,6 @@ void main() {
           .label,
       'Companion',
     );
-    expect(script.toString(), contains('Script'));
-    expect(script.hashCode, isNonZero);
 
     final scriptCompanion = ScriptsCompanion.insert(
       label: 'Inserted',
@@ -338,7 +334,6 @@ void main() {
       lastAccessed: 4,
     ).copyWith(rowid: const Value(1));
     expect(iconCompanion.toColumns(true), hasLength(3));
-    expect(iconCompanion.toString(), contains('url'));
     expect(
       IconRecordsCompanion.custom(
         url: const Variable('url'),

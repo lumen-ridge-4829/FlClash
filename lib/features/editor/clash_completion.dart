@@ -78,7 +78,10 @@ class ClashCompletionSource {
     if (node.kind != YamlKind.map) {
       return null;
     }
-    final fields = node.fieldsFor(scope!.siblings['type']);
+    final fields = node.fieldsFor(
+      scope!.siblings['type'],
+      strategy: scope.siblings['strategy'],
+    );
     final valueMatch = _valueTypedPattern.firstMatch(typed);
     if (valueMatch != null) {
       final key = unquoteYaml(valueMatch[1]!);

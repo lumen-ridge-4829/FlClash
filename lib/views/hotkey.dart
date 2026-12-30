@@ -105,7 +105,7 @@ class HotKeyView extends StatelessWidget {
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
     final labels = ShortcutLabels.host();
-    return BaseScaffold(
+    return Scaffold(
       title: appLocalizations.hotkeyManagement,
       body: ListView(
         padding: context.listInsets.page().copyWith(
