@@ -26,8 +26,8 @@ Future<void> syncProfile(WidgetRef ref, Profile profile) async {
   );
 }
 
-double get _profileItemHeight {
-  final measure = globalState.measure;
+double _profileItemHeight(BuildContext context) {
+  final measure = MeasureScope.of(context);
   return listRowExtent(
     titleHeight: measure.textHeight(AppTextStyle.headline),
     subtitleHeight: measure.textHeight(AppTextStyle.footnote),
@@ -205,7 +205,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     if (index == -1) {
       return null;
     }
-    final height = _profileItemHeight;
+    final height = _profileItemHeight(context);
     final row = index ~/ _columnsFor(width);
     final topOffset = row * (height + widget.spacing);
     final atBottom = topOffset + _padding.vertical + height - viewport;
@@ -224,7 +224,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     final rows = (widget.profiles.length / _columnsFor(size.width)).ceil();
     final extent =
         _padding.vertical +
-        rows * _profileItemHeight +
+        rows * _profileItemHeight(context) +
         math.max(0, rows - 1) * widget.spacing;
     return _revealOffset(
           width: size.width,
@@ -257,13 +257,17 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     final profiles = widget.profiles;
     final children = SliverChildBuilderDelegate((context, index) {
       final profile = profiles[index];
-      return ProfileItem(
+      final isSelected = profile.id == widget.currentProfileId;
+      return MemoBuilder(
         key: ValueKey(profile.id),
-        profile: profile,
-        groupValue: widget.currentProfileId,
-        onChanged: (profileId) {
-          ref.read(currentProfileIdProvider.notifier).value = profileId;
-        },
+        inputs: [profile, isSelected],
+        builder: (_) => ProfileItem(
+          profile: profile,
+          isSelected: isSelected,
+          onChanged: (profileId) {
+            ref.read(currentProfileIdProvider.notifier).value = profileId;
+          },
+        ),
       );
     }, childCount: profiles.length);
     final grid = WidthBuilder(
@@ -285,7 +289,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
               crossAxisCount: _columnsFor(width),
               mainAxisSpacing: widget.spacing,
               crossAxisSpacing: widget.spacing,
-              mainAxisExtent: _profileItemHeight,
+              mainAxisExtent: _profileItemHeight(context),
             ),
             delegate: children,
           ),
@@ -314,13 +318,13 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
 
 class ProfileItem extends ConsumerWidget {
   final Profile profile;
-  final int? groupValue;
+  final bool isSelected;
   final void Function(int? value) onChanged;
 
   const ProfileItem({
     super.key,
     required this.profile,
-    required this.groupValue,
+    required this.isSelected,
     required this.onChanged,
   });
 
@@ -528,7 +532,6 @@ class ProfileItem extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isUpdating = ref.watch(isUpdatingProvider(profile.updatingKey));
     final subscriptionInfo = _subscriptionInfo;
-    final isSelected = profile.id == groupValue;
     return ContextMenuRegion(
       menuBuilder: isUpdating ? null : (context) => _menuItems(context, ref),
       child: Card(
@@ -540,7 +543,7 @@ class ProfileItem extends ConsumerWidget {
         },
         child: ListItem(
           key: Key(profile.id.toString()),
-          minTileHeight: _profileItemHeight,
+          minTileHeight: _profileItemHeight(context),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             spacing: 8,
