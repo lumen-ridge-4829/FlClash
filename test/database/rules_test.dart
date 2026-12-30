@@ -1,16 +1,33 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:drift/drift.dart';
-import 'package:drift/native.dart';
+import 'package:fl_clash/common/indexing.dart';
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/database.dart' show profileRulesProvider;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:riverpod/riverpod.dart';
+import 'package:sqlite3/sqlite3.dart' as sqlite;
+
+import '../helpers/database.dart';
 
 class _Writes extends QueryInterceptor {
+  var inserts = 0;
   var updates = 0;
   final batches = <int>[];
+
+  @override
+  Future<int> runInsert(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    inserts++;
+    return super.runInsert(executor, statement, args);
+  }
 
   @override
   Future<int> runUpdate(
@@ -36,14 +53,10 @@ void main() {
   late Database database;
 
   setUp(() async {
-    database = Database(NativeDatabase.memory());
+    database = useTestDatabase();
     await database.profilesDao.putAll([
       const Profile(id: 1, autoUpdateDuration: Duration.zero).toCompanion(),
     ]);
-  });
-
-  tearDown(() async {
-    await database.close();
   });
 
   test('added rules follow profile then global UI order', () async {
@@ -65,6 +78,158 @@ void main() {
     final rules = await database.rulesDao.queryAddedRules(1).get();
 
     expect(rules.map((rule) => rule.id), [1, 2, 3, 4]);
+  });
+
+  group('putRules', () {
+    const nested = Rule(
+      id: 1,
+      ruleAction: RuleAction.AND,
+      content: '((RULE-SET,蝴蝶🦋),(DOMAIN,example.com))',
+      ruleTarget: '节点',
+      order: 'a0V',
+      customExit: true,
+    );
+
+    test('empty input does not write or invalidate rules', () async {
+      final writes = _Writes();
+      final events = <Set<TableUpdate>>[];
+      final sub = database.tableUpdates().listen(events.add);
+      addTearDown(sub.cancel);
+      await database.runWithInterceptor(
+        () => database.rulesDao.putRules([]),
+        interceptor: writes,
+      );
+      await pumpEventQueue();
+      expect(writes.batches, isEmpty);
+      expect(writes.inserts, 0);
+      expect(events, isEmpty);
+    });
+
+    test('a single rule keeps its owner and uses one insert', () async {
+      final writes = _Writes();
+      final rule = nested.copyWith(profileId: 1);
+      await database.runWithInterceptor(
+        () => database.rulesDao.putRules([rule]),
+        interceptor: writes,
+      );
+      expect(writes.batches, isEmpty);
+      expect(writes.inserts, 1);
+      expect(await database.rulesDao.queryProfileRules(1).get(), [rule]);
+    });
+
+    test('upserts match individual writes and retain disabled rows', () async {
+      final dao = database.rulesDao;
+      const nullable = Rule(id: 2, ruleAction: RuleAction.MATCH);
+      final rows = [
+        nested,
+        nested.copyWith(id: 2),
+        nullable,
+        const Rule(
+          id: 3,
+          ruleAction: RuleAction.RULE_SET,
+          ruleProvider: '🦋',
+          subRule: '网络',
+          src: true,
+          noResolve: true,
+          order: 'a0',
+        ),
+      ];
+      await dao.putRule(const Rule(id: 1, content: 'old'));
+      await dao.putDisabled(1, 1);
+      final stream = StreamIterator(dao.queryGlobalRules().watch());
+      addTearDown(stream.cancel);
+      expect(await stream.moveNext(), isTrue);
+      await database.transaction(() => dao.putRules(rows));
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, [rows.last, nested, nullable]);
+      expect(await dao.queryDisabledRuleIds(1).get(), [1]);
+      final batched = stream.current;
+      await stream.cancel();
+      await dao.delRules([1, 2, 3]);
+      for (final row in rows) {
+        await dao.putRule(row);
+      }
+      expect(await dao.queryGlobalRules().get(), batched);
+    });
+
+    test('presets and interleaved copies each use one batch', () async {
+      await database.profilesDao.putAll([
+        Profile.custom().copyWith(id: 1).toCompanion(),
+      ]);
+      final container = ProviderContainer.test();
+      final provider = profileRulesProvider(1);
+      container.listen(provider, (_, _) {});
+      await container.read(provider.future);
+      final notifier = container.read(provider.notifier);
+      final writes = _Writes();
+      final query = database.rulesDao.queryProfileRules(1);
+      final presets = [for (var i = 1; i <= 31; i++) nested.copyWith(id: i)];
+      await database.runWithInterceptor(() async {
+        notifier.putAll(presets);
+        await pumpEventQueue();
+        final before = await query.get();
+        expect(before.map((r) => r.id), presets.map((r) => r.id));
+        expect(notifier.value, before);
+        expect(writes.batches, [31]);
+        final copies = {
+          for (final r in before.reversed)
+            if (r.id.isOdd) r.id: r.copyWith(id: r.id + 100),
+        };
+        final changes = <List<Rule>>[];
+        container.listen(provider, (_, next) => changes.add(next.requireValue));
+        notifier.putAll([]);
+        notifier.insertAfterEach({99: nested});
+        expect(changes, isEmpty);
+        notifier.insertAfterEach(copies);
+        final expected = <Rule>[];
+        for (final (i, rule) in before.indexed) {
+          expected.add(rule);
+          if (rule.id.isOdd) {
+            final right = i + 1 < before.length ? before[i + 1].order : null;
+            expected.add(
+              copies[rule.id]!.copyWith(
+                order: indexing.generateKeyBetween(rule.order, right),
+              ),
+            );
+          }
+        }
+        expect(changes, [expected]);
+        await pumpEventQueue();
+        expect(await query.get(), expected);
+        expect(container.read(provider).requireValue, expected);
+        expect(changes, [expected]);
+      }, interceptor: writes);
+      expect(writes.batches, [31, 16]);
+      expect(writes.inserts, 0);
+      expect(await database.rulesDao.queryGlobalRules().get(), isEmpty);
+    });
+
+    test('a busy WAL writer leaves no partial batch', () async {
+      final dir = await Directory.systemTemp.createTemp('rule-lock-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/rules.sqlite');
+      final db = Database.onFile(file);
+      addTearDown(db.close);
+      await db.rulesDao.putRule(nested);
+      await db.customStatement('PRAGMA busy_timeout = 20');
+      final lock = sqlite.sqlite3.open(file.path);
+      addTearDown(lock.close);
+      lock.execute('BEGIN IMMEDIATE');
+      final rows = [
+        for (var i = 1; i <= 16; i++) nested.copyWith(id: i, content: 'new'),
+      ];
+      try {
+        await expectLater(
+          db.transaction(() => db.rulesDao.putRules(rows)),
+          throwsA(
+            predicate((e) => e.toString().contains('database is locked')),
+          ),
+        );
+      } finally {
+        lock.execute('ROLLBACK');
+      }
+      expect(await db.rulesDao.queryGlobalRules().get(), [nested]);
+    });
   });
 
   group('renameRuleProvider', () {

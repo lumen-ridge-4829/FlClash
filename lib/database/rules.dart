@@ -137,6 +137,22 @@ class RulesDao extends DatabaseAccessor<Database> with _$RulesDaoMixin {
     return rules.insertOnConflictUpdate(rule.toCompanion(profileId));
   }
 
+  Future<void> putRules(List<Rule> items, {int? profileId}) async {
+    if (items.isEmpty) {
+      return;
+    }
+    if (items.length == 1) {
+      await putRule(items.single, profileId: profileId);
+      return;
+    }
+    await batch((b) {
+      b.insertAllOnConflictUpdate(
+        rules,
+        items.map((rule) => rule.toCompanion(profileId)),
+      );
+    });
+  }
+
   Future<int> order({required int ruleId, required String order}) {
     final stmt = rules.update()..where((t) => t.id.equals(ruleId));
     return stmt.write(RulesCompanion(order: Value(order)));

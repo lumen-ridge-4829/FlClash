@@ -559,38 +559,49 @@ void main() {
     });
 
     List<Rule> read() => notifier.value;
+    Future<List<Rule>> stored() =>
+        testDatabase.rulesDao.queryProfileRules(profileId).get();
+
+    Future<void> seed(int count) async {
+      notifier.putAll([for (var id = 1; id <= count; id++) Rule(id: id)]);
+      await pumpEventQueue();
+    }
+
+    test('a rejected copy rolls the entire list back', () async {
+      await seed(16);
+      final before = await stored();
+      expect(read(), before);
+      await testDatabase.customStatement('''
+        CREATE TRIGGER reject_copy BEFORE INSERT ON rules WHEN NEW.id = 24
+        BEGIN SELECT RAISE(ABORT, 'rejected'); END
+      ''');
+      final failure = captureWriteFailure(
+        () => notifier.insertAfterEach({
+          for (final rule in before) rule.id: rule.copyWith(id: rule.id + 16),
+        }),
+      );
+      expect(read(), hasLength(32));
+      await failure;
+      expect(read(), before);
+      expect(await stored(), before);
+    });
 
     test('put scopes the rule to its profile', () async {
       notifier.put(const Rule(id: 1, content: 'own'));
       await pumpEventQueue();
 
       expect(read().single.id, 1);
-      final scoped = await testDatabase.rulesDao
-          .queryProfileRules(profileId)
-          .get();
-      expect(scoped.single.id, 1);
-      expect(
-        await testDatabase.rulesDao.queryGlobalRules().get(),
-        isEmpty,
-        reason: 'a profile rule must not leak into the global rules',
-      );
+      expect((await stored()).single.id, 1);
+      expect(await testDatabase.rulesDao.queryGlobalRules().get(), isEmpty);
     });
 
     test('delAll and order round-trip through the profile rules', () async {
-      notifier.put(const Rule(id: 1, content: 'one'));
-      await pumpEventQueue();
-      notifier.put(const Rule(id: 2, content: 'two'));
-      await pumpEventQueue();
+      await seed(2);
 
       final before = read().map((item) => item.id).toList();
       notifier.order(0, 1);
       await pumpEventQueue();
-      expect(
-        (await testDatabase.rulesDao.queryProfileRules(profileId).get()).map(
-          (item) => item.id,
-        ),
-        before.reversed,
-      );
+      expect((await stored()).map((item) => item.id), before.reversed);
 
       notifier.delAll([1]);
       await pumpEventQueue();
@@ -598,8 +609,7 @@ void main() {
     });
 
     test('put restores the previous list when the write fails', () async {
-      notifier.put(const Rule(id: 1, content: 'one'));
-      await pumpEventQueue();
+      await seed(1);
       await breakTable('rules');
 
       final failure = captureWriteFailure(
@@ -612,27 +622,17 @@ void main() {
     });
 
     test('setAll replaces the list in the order given', () async {
-      notifier.put(const Rule(id: 1, content: 'one'));
-      await pumpEventQueue();
-      notifier.put(const Rule(id: 2, content: 'two'));
-      await pumpEventQueue();
+      await seed(2);
 
-      notifier.setAll(const [
-        Rule(id: 3, content: 'three'),
-        Rule(id: 1, content: 'one'),
-      ]);
+      notifier.setAll(const [Rule(id: 3, content: 'three'), Rule(id: 1)]);
       expect(read().map((item) => item.id), [3, 1], reason: 'optimistic');
       await pumpEventQueue();
 
-      final rows = await testDatabase.rulesDao
-          .queryProfileRules(profileId)
-          .get();
-      expect(rows.map((item) => item.id), [3, 1]);
+      expect((await stored()).map((item) => item.id), [3, 1]);
     });
 
     test('delAll restores the previous list when the write fails', () async {
-      notifier.put(const Rule(id: 1, content: 'one'));
-      await pumpEventQueue();
+      await seed(1);
       await breakTable('rules');
 
       final failure = captureWriteFailure(() => notifier.delAll([1]));
