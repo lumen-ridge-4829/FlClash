@@ -4,6 +4,9 @@ import com.follow.clash.common.RunId
 import com.follow.clash.service.ManagedService
 import com.follow.clash.service.models.VpnOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
@@ -63,6 +66,9 @@ internal class ServiceRunner(
         // Stays set: Android may reconnect the same connection with a service that has no run.
         @Volatile
         var lost = false
+
+        @Volatile
+        var starting: Job? = null
     }
 
     @Volatile
@@ -72,6 +78,8 @@ internal class ServiceRunner(
     private var serial = 0L
 
     val bindingIdentity: Any? get() = bound
+
+    fun withdrawStart() = bound?.starting?.cancel()
 
     fun stopUnboundVpn() = system.stopUnboundVpn()
 
@@ -147,8 +155,15 @@ internal class ServiceRunner(
         return runCatching {
             val service = requireNotNull(owner.binding).service()
             val wanted = { !owner.lost && admitted() }
-            check(wanted()) { "A newer request no longer wants this service" }
-            service.start(run, options, wanted)
+            coroutineScope {
+                owner.starting = coroutineContext.job
+                try {
+                    check(wanted()) { "A newer request no longer wants this service" }
+                    service.start(run, options, wanted)
+                } finally {
+                    owner.starting = null
+                }
+            }
             if (listen) system.startListener().getOrThrow()
             check(commit(run)) { "The run ended before its commit" }
         }.onFailure { error ->
@@ -188,6 +203,7 @@ internal class ServiceRunner(
 
     private fun lose(lost: Bound, message: String) {
         lost.lost = true
+        lost.starting?.cancel()
         onLost({ bound === lost }) {
             if (bound === lost) {
                 log("Background service disconnected: $message")

@@ -145,7 +145,7 @@ private class FakeService : ManagedService, RunResources {
     var stops = 0
     var failStart = false
     var lastOptions: VpnOptions? = null
-    var beforeStart: (() -> Unit)? = null
+    var beforeStart: (suspend () -> Unit)? = null
     var beforeStop: (() -> Unit)? = null
     var afterTunnelOpened: (() -> Unit)? = null
     var modulesUp = 0
@@ -156,7 +156,7 @@ private class FakeService : ManagedService, RunResources {
     val tunnelsHeld: Int
         get() = attached - detached
 
-    override fun start(run: RunId, options: VpnOptions, admitted: () -> Boolean) {
+    override suspend fun start(run: RunId, options: VpnOptions, admitted: () -> Boolean) {
         starts++
         lastOptions = options
         beforeStart?.invoke()
@@ -1282,7 +1282,7 @@ class ServiceStateMachineTest {
             testScheduler.runCurrent()
 
             assertEquals(2L, host.runtime?.run?.serial)
-            with(host.service) { assertEquals(listOf(1, 1, 0), listOf(attached, discarded, detached)) }
+            with(host.service) { assertEquals(listOf(1, 0, 0), listOf(attached, discarded, detached)) }
             assertEquals(RunState.STARTED, machine.runState.value)
         }
 
@@ -3933,6 +3933,42 @@ class ServiceStateMachineTest {
         assertNull(machine.changes.value!!.failure)
         machine.handleStopAction().await()
         assertEquals(2, host.system.standbyUnbinds)
+    }
+
+    @Test
+    fun `manual stop withdraws a resume waiting for the old tunnel without waiting for its cleanup`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val machine = host.machine
+        machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+        machine.startAsFlutter().await()
+        machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        assertTrue(host.system.standbyActive)
+        val cleanup = CompletableDeferred<Unit>()
+        var opens = 0
+        host.service.beforeStart = { cleanup.await() }
+        host.service.afterTunnelOpened = { opens++ }
+        machine.onSsidChanged("Cafe")
+        testScheduler.runCurrent()
+        assertEquals(2, host.startCalls)
+        assertEquals(RunState.STARTING, machine.runState.value)
+        val stop = machine.handleStopAction()
+        testScheduler.runCurrent()
+        assertTrue(stop.isCompleted)
+        stop.await()
+        assertFalse(cleanup.isCompleted)
+        assertTrue(machine.changes.value!!.settled)
+        assertFalse(host.system.standbyActive)
+        assertFalse(machine.changes.value!!.wanted)
+        cleanup.complete(Unit)
+        machine.onSsidChanged("Office")
+        machine.onSsidChanged(null)
+        testScheduler.runCurrent()
+        assertEquals(2, host.startCalls)
+        assertEquals(0, opens)
+        assertEquals(1, host.service.attached)
+        assertEquals(0, host.service.discarded)
+        host.assertDown()
     }
 
     @Test

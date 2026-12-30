@@ -758,7 +758,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         if (!running) runtime = runtime?.copy(satisfiedBy = null)
         failure = null
         intent++
-        return arbiter.request(running)
+        return arbiter.request(running).also { runner.withdrawStart() }
     }
 
     private inline fun <T> change(take: () -> T): T {

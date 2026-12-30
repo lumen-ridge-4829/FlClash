@@ -183,7 +183,7 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
         }
     }
 
-    override fun start(run: RunId, options: VpnOptions, admitted: () -> Boolean) =
+    override suspend fun start(run: RunId, options: VpnOptions, admitted: () -> Boolean) =
         runs.start(run, options, admitted)
 
     override fun holds(run: RunId): Boolean = runs.holds(run)

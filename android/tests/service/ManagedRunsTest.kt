@@ -4,7 +4,10 @@ import com.follow.clash.common.AccessControlMode
 import com.follow.clash.common.RunId
 import com.follow.clash.service.models.AccessControlProps
 import com.follow.clash.service.models.VpnOptions
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CopyOnWriteArrayList
@@ -74,6 +77,9 @@ private class Resources : RunResources {
     }
 }
 
+private fun ManagedRuns.startBlocking(id: RunId, options: VpnOptions, admitted: () -> Boolean) =
+    runBlocking { start(id, options, admitted) }
+
 class TunnelQueueTest {
     private val worker = Executors.newSingleThreadExecutor()
     private val callers = Executors.newCachedThreadPool()
@@ -97,7 +103,7 @@ class TunnelQueueTest {
             attaching.countDown()
             check(release.await(5, TimeUnit.SECONDS))
         }
-        val start = callers.submit<Result<Unit>> { runCatching { runs.start(first, options) { true } } }
+        val start = callers.submit<Result<Unit>> { runCatching { runs.startBlocking(first, options) { true } } }
         assertTrue(attaching.await(5, TimeUnit.SECONDS))
 
         try {
@@ -114,7 +120,7 @@ class TunnelQueueTest {
     }
 
     @Test
-    fun `a replacement service waits for the previous cleanup and rechecks permission before attaching`() {
+    fun `withdrawing a queued start never opens a tunnel and leaves cleanup running`() {
         val submitted = CountDownLatch(3)
         val queue = TunnelQueue { task ->
             worker.execute(task)
@@ -126,24 +132,29 @@ class TunnelQueueTest {
         resources.duringDetach = {
             stopping.countDown()
             release.await()
+            resources.events += "closed"
         }
-        previous.start(first, options) { true }
+        previous.startBlocking(first, options) { true }
         assertEquals(first, callers.submit<RunId?> { previous.end() }.get(2, TimeUnit.SECONDS))
         assertTrue(stopping.await(5, TimeUnit.SECONDS))
 
-        val replacement = Resources()
+        val replacement = Resources().apply {
+            duringOpen = { events += "open" }
+        }
         val next = ManagedRuns(replacement, queue)
-        val start = callers.submit<Result<Unit>> { runCatching { next.start(second, options) { true } } }
+        val start = callers.submit<Result<Unit>> { runCatching { next.startBlocking(second, options) { true } } }
         try {
             assertTrue(submitted.await(5, TimeUnit.SECONDS))
             assertEquals(second, next.end())
+            assertTrue(start.get(1, TimeUnit.SECONDS).isFailure)
+            assertFalse(resources.events.contains("closed"))
             assertEquals(listOf("modules up", "modules down"), replacement.events)
         } finally {
             release.countDown()
         }
-        assertTrue(start.get(5, TimeUnit.SECONDS).exceptionOrNull() is IllegalStateException)
         worker.submit {}.get(2, TimeUnit.SECONDS)
-        assertEquals(listOf("modules up", "modules down", "discard"), replacement.events)
+        assertEquals("closed", resources.events.last())
+        assertEquals(listOf("modules up", "modules down"), replacement.events)
     }
 
     @Test
@@ -154,7 +165,7 @@ class TunnelQueueTest {
             revoking.countDown()
             check(stopping.await(5, TimeUnit.SECONDS))
         }
-        runs.start(first, options) { true }
+        runs.startBlocking(first, options) { true }
         val revoked = callers.submit<RunId?> { runs.end() }
         assertTrue(revoking.await(5, TimeUnit.SECONDS))
         assertFalse(runs.holds(first))
@@ -187,7 +198,7 @@ class TunnelQueueTest {
             check(release.await(10, TimeUnit.SECONDS))
             resources.events += "closed"
         }
-        previous.start(first, options) { true }
+        previous.startBlocking(first, options) { true }
         val ended = callers.submit<RunId?> { previous.end() }
         try {
             assertEquals(first, ended.get(1, TimeUnit.SECONDS))
@@ -196,18 +207,57 @@ class TunnelQueueTest {
             queue.stopListener { resources.events += "listeners closed" }
             assertEquals(2_000L, testScheduler.currentTime)
             val replacement = Resources().apply {
+                duringOpen = { resources.events += "establish" }
                 duringAttach = { resources.events += "new descriptor" }
             }
             val next = ManagedRuns(replacement, queue)
-            val start = callers.submit { next.start(second, options) { true } }
+            val start = callers.submit { next.startBlocking(second, options) { true } }
             assertTrue(submitted.await(1, TimeUnit.SECONDS))
             assertFalse(start.isDone)
+            assertFalse(resources.events.contains("establish"))
             assertEquals(listOf("modules up"), replacement.events)
             release.countDown()
             start.get(2, TimeUnit.SECONDS)
-            assertEquals(listOf("closed", "listeners closed", "new descriptor"), resources.events.takeLast(3))
+            assertEquals(
+                listOf("closed", "listeners closed", "establish", "new descriptor"),
+                resources.events.takeLast(4),
+            )
             assertTrue(next.holds(second))
             next.end()
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `cancelled resume does not wait out a second receipt or cancel the old stop`() = runTest {
+        val stopping = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        resources.duringDetach = {
+            stopping.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            resources.events += "closed"
+        }
+        runs.startBlocking(first, options) { true }
+        runs.end()
+        try {
+            assertTrue(stopping.await(1, TimeUnit.SECONDS))
+            tunnels.stopListener { resources.events += "listeners closed" }
+            assertEquals(2_000L, testScheduler.currentTime)
+            val nextResources = Resources().apply { duringOpen = { events += "establish" } }
+            val next = ManagedRuns(nextResources, tunnels)
+            val resume = launch(start = CoroutineStart.UNDISPATCHED) { next.start(second, options) { true } }
+            assertTrue(resume.isActive)
+            resume.cancelAndJoin()
+            tunnels.stopListener { resources.events += "duplicate stop" }
+            assertEquals(2_000L, testScheduler.currentTime)
+            assertFalse(next.holds(second))
+            assertFalse(resources.events.contains("closed"))
+            release.countDown()
+            worker.submit {}.get(2, TimeUnit.SECONDS)
+            assertEquals(listOf("closed", "listeners closed"), resources.events.takeLast(2))
+            assertEquals(listOf("modules up", "modules down"), nextResources.events)
         } finally {
             release.countDown()
         }
@@ -227,12 +277,12 @@ class TunnelQueueTest {
             stopping.countDown()
             check(release.await(5, TimeUnit.SECONDS))
         }
-        previous.start(first, options) { true }
+        previous.startBlocking(first, options) { true }
         previous.end()
         val proxy = ManagedRuns(Resources(), queue)
         try {
             assertTrue(stopping.await(2, TimeUnit.SECONDS))
-            val start = callers.submit { proxy.start(second, options.copy(enable = false)) { true } }
+            val start = callers.submit { proxy.startBlocking(second, options.copy(enable = false)) { true } }
             assertTrue(submitted.await(2, TimeUnit.SECONDS))
             assertFalse(start.isDone)
             release.countDown()
@@ -248,8 +298,8 @@ class TunnelQueueTest {
     fun `a late cleanup from another service cannot detach the new owner`() {
         val replacement = Resources()
         val next = ManagedRuns(replacement, tunnels)
-        runs.start(first, options) { true }
-        next.start(second, options) { true }
+        runs.startBlocking(first, options) { true }
+        next.startBlocking(second, options) { true }
 
         assertEquals(first, runs.end())
         worker.submit {}.get(2, TimeUnit.SECONDS)
@@ -268,7 +318,7 @@ class ManagedRunsTest {
     private val runs = ManagedRuns(resources)
 
     private fun start(serial: Long, admitted: () -> Boolean = { true }) =
-        runs.start(RunId(1, serial), options, admitted)
+        runs.startBlocking(RunId(1, serial), options, admitted)
 
     @Test
     fun `a Core that fails to take the tunnel still has it detached`() {
@@ -306,11 +356,12 @@ class ManagedRunsTest {
     }
 
     @Test
-    fun `a run no longer wanted discards its tunnel and never attaches it`() {
+    fun `a run no longer wanted never opens a tunnel`() {
+        resources.duringOpen = { throw AssertionError("unexpected establish") }
         val error = runCatching { start(1) { false } }.exceptionOrNull()
 
         assertTrue(error is IllegalStateException)
-        assertEquals(listOf("modules up", "discard", "modules down"), resources.events)
+        assertEquals(listOf("modules up", "modules down"), resources.events)
     }
 
     @Test
