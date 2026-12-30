@@ -768,7 +768,7 @@ final class IconSetsActionProvider
   }
 }
 
-String _$iconSetsActionHash() => r'1d040141bc67b3395738b1f1cfabfbc7d5964593';
+String _$iconSetsActionHash() => r'c68efa7a955957da0f8e60444547dec37b514f7f';
 
 abstract class _$IconSetsAction extends $Notifier<void> {
   void build();
