@@ -154,9 +154,8 @@ pub fn find_matching_bracket(rope: &Rope, target_offset: usize) -> Option<usize>
         }
     } else {
         let mut idx = target_offset;
-        while idx > 0 {
+        for ch in rope.chars_at(target_offset).reversed() {
             idx -= 1;
-            let ch = rope.char(idx);
             if ch == start_ch {
                 depth += 1;
             } else if ch == matcher {
@@ -210,5 +209,94 @@ mod tests {
         assert_eq!(folds("a {\n  b (\n}\n"), [(0, 2)]);
         assert_eq!(folds("a [\n  b )\n]\n"), [(0, 2)]);
         assert_eq!(folds("f(x, [\n  y)\n]\n"), [(0, 1)]);
+    }
+
+    #[test]
+    fn missing_or_unpaired_brackets_have_no_match() {
+        for (text, offset) in [
+            ("", 0),
+            ("x", 0),
+            ("[", 0),
+            ("]", 0),
+            (")(", 0),
+            ("()", 2),
+            ("{}", usize::MAX),
+            ("[[]", 0),
+            ("{}}", 2),
+            ("(]", 1),
+        ] {
+            assert_eq!(find_matching_bracket(&Rope::from_str(text), offset), None);
+        }
+    }
+
+    #[test]
+    fn brackets_match_in_both_directions_by_kind_and_character_offset() {
+        for (text, open, close) in [
+            ("()", 0, 1),
+            ("[]", 0, 1),
+            ("{}", 0, 1),
+            ("[([[]])]", 0, 7),
+            ("[([[]])]", 2, 5),
+            ("([)]", 0, 2),
+            ("([)]", 1, 3),
+            ("😀中{\r\n[🦀]文}", 2, 9),
+            ("😀中{\r\n[🦀]文}", 5, 7),
+        ] {
+            let rope = Rope::from_str(text);
+            assert_eq!(find_matching_bracket(&rope, open), Some(close));
+            assert_eq!(find_matching_bracket(&rope, close), Some(open));
+        }
+    }
+
+    #[test]
+    fn closing_bracket_matches_across_rope_chunks() {
+        let text = format!("文[{}]", "😀\r\n[中]".repeat(512));
+        let rope = Rope::from_str(&text);
+        assert_eq!(find_matching_bracket(&rope, rope.len_chars() - 1), Some(1));
+    }
+
+    fn indexed_match(rope: &Rope, offset: usize) -> Option<usize> {
+        let start = rope.get_char(offset)?;
+        let (open, close) = [('(', ')'), ('[', ']'), ('{', '}')]
+            .into_iter()
+            .find(|&(a, b)| start == a || start == b)?;
+        let mut depth = 1;
+        let mut idx = offset;
+        loop {
+            idx = if start == close {
+                idx.checked_sub(1)?
+            } else {
+                idx + 1
+            };
+            let ch = rope.get_char(idx)?;
+            if ch == start {
+                depth += 1;
+            } else if ch == open || ch == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_offset_agrees_with_indexed_lookup() {
+        let fragments = ["[", "]", "({", "})", "([)]", "[[x]]", "中文😀", "\r\n"];
+        for a in fragments {
+            for b in fragments {
+                for c in fragments {
+                    let text = format!("中{a}😀{b}x{c}");
+                    let rope = Rope::from_str(&text);
+                    for offset in 0..=rope.len_chars() {
+                        assert_eq!(
+                            find_matching_bracket(&rope, offset),
+                            indexed_match(&rope, offset),
+                            "{text:?} at {offset}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
