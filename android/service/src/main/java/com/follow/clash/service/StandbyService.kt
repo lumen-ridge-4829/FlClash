@@ -8,10 +8,10 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.follow.clash.common.Components
 import com.follow.clash.common.GlobalState
 import com.follow.clash.common.QuickAction
 import com.follow.clash.common.R as CommonR
+import com.follow.clash.common.mainIntent
 import com.follow.clash.common.quickIntent
 import com.follow.clash.common.toPendingIntent
 import com.follow.clash.service.models.NotificationParams
@@ -61,10 +61,9 @@ class StandbyService : Service() {
     }
 
     private val notificationBuilder: NotificationCompat.Builder by lazy {
-        val intent = Intent().setComponent(Components.mainActivity)
         NotificationCompat.Builder(this, GlobalState.NOTIFICATION_CHANNEL).apply {
             setSmallIcon(R.drawable.ic_service)
-            setContentIntent(intent.toPendingIntent)
+            setContentIntent(mainIntent.toPendingIntent)
             setPriority(NotificationCompat.PRIORITY_LOW)
             setCategory(NotificationCompat.CATEGORY_SERVICE)
             setOngoing(true)

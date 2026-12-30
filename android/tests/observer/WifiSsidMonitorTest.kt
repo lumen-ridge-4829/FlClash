@@ -101,6 +101,47 @@ class WifiSsidMonitorTest : NetworkReplay() {
     }
 
     @Test
+    fun `repeated unknown names cannot postpone departure from the excluded wifi`() {
+        excludeOffice()
+        connectivity.best.onLinkPropertiesChanged(OTHER_WIFI, properties(wifiDns))
+        repeat(2) {
+            reportSsid(WifiManager.UNKNOWN_SSID, OTHER_WIFI)
+            Looper.advanceBy(2_000)
+            assertEquals(listOf("Office"), changes)
+        }
+        reportSsid(WifiManager.UNKNOWN_SSID, OTHER_WIFI)
+        Looper.advanceBy(200)
+        assertEquals(listOf("Office", null), changes)
+        Looper.advanceBy(10_000)
+        assertEquals(listOf("Office", null), changes)
+    }
+
+    @Test
+    fun `signal callbacks faster than debounce cannot hide a physical handover`() {
+        excludeOffice()
+        connectivity.best.onLinkPropertiesChanged(OTHER_WIFI, properties(wifiDns))
+        repeat(42) {
+            reportSsid(WifiManager.UNKNOWN_SSID, OTHER_WIFI)
+            Looper.advanceBy(100)
+        }
+        assertEquals(listOf("Office", null), changes)
+    }
+
+    @Test
+    fun `returning to the same wifi with a hidden name cancels departure`() {
+        excludeOffice()
+        reportSsid(WifiManager.UNKNOWN_SSID)
+        connectivity.best.onLinkPropertiesChanged(OTHER_WIFI, properties(wifiDns))
+        Looper.advanceBy(2_000)
+        connectivity.best.onLinkPropertiesChanged(WIFI, properties(wifiDns))
+        repeat(3) {
+            reportSsid(WifiManager.UNKNOWN_SSID)
+            Looper.advanceBy(2_000)
+            assertEquals(listOf("Office"), changes)
+        }
+    }
+
+    @Test
     fun `failed platform reads do not resume a paused policy or poison later callbacks`() {
         excludeOffice()
         val operation = if (modern) "getNetworkCapabilities" else "connectionInfo"

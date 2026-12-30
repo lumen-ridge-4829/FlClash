@@ -10,7 +10,7 @@ import com.follow.clash.service.modules.ServiceModules
 
 class ProxyService : Service(), ManagedService, RunResources {
     private val modules = ServiceModules(this)
-    private val runs = ManagedRuns(this)
+    private val runs = ManagedRuns(this, serviceTunnels)
     private val binder = LocalBinder()
 
     override fun onDestroy() {

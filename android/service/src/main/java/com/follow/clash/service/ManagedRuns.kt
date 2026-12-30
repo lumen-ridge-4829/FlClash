@@ -2,8 +2,11 @@ package com.follow.clash.service
 
 import com.follow.clash.common.RunId
 import com.follow.clash.service.models.VpnOptions
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 interface RunResources {
@@ -29,28 +32,42 @@ internal class TunnelQueue(private val calls: Executor) {
 
     private var attached: Attached? = null
 
-    fun attach(id: RunId, tunnel: Tunnel, admitted: () -> Boolean) = submit {
+    fun attach(id: RunId, tunnel: Tunnel?, admitted: () -> Boolean) = submit {
+        if (attached != null && admitted()) closeAttached()
         if (!admitted()) {
-            tunnel.discard()
+            tunnel?.discard()
             error("The run ended before its tunnel was handed over")
         }
+        if (tunnel == null) return@submit
         attached = Attached(id, tunnel)
         tunnel.attach()
     }
 
     fun detach(id: RunId) = calls.execute {
-        val active = attached ?: return@execute
-        if (active.id != id) return@execute
-        attached = null
-        active.tunnel.detach()
+        if (attached?.id == id) closeAttached()
     }
 
-    fun awaitCleanup() = submit {}
+    private fun closeAttached() {
+        val active = attached ?: return
+        active.tunnel.detach()
+        attached = null
+    }
+
+    suspend fun stopListener(stop: () -> Unit) {
+        val cleanup = CompletableDeferred<Result<Unit>>()
+        calls.execute { cleanup.complete(runCatching(stop)) }
+        // Only the receipt expires. Both VPN and proxy starts queue behind the actual cleanup.
+        withTimeoutOrNull(2_000L) { cleanup.await() }?.getOrThrow()
+    }
 
     private fun submit(action: () -> Unit) {
         CompletableFuture.supplyAsync({ runCatching(action) }, calls).join().getOrThrow()
     }
 }
+
+internal val serviceTunnels = TunnelQueue(
+    Executors.newSingleThreadExecutor { task -> Thread(task, "vpn-tunnel").apply { isDaemon = true } },
+)
 
 class ManagedRuns internal constructor(
     private val resources: RunResources,
@@ -77,7 +94,7 @@ class ManagedRuns internal constructor(
                 resources.startModules()
                 run.modules = true
             }
-            val tunnel = resources.openTunnel(options) ?: return
+            val tunnel = resources.openTunnel(options)
             tunnels.attach(id, tunnel) { run.held.get() && admitted() }
             check(run.held.get()) { "The run ended while its tunnel was being attached" }
         } catch (error: Exception) {

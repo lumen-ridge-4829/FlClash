@@ -131,7 +131,7 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
      * A bound service was lost, on any thread. Its run is stopped before this returns, so whatever
      * arrives next finds it so; only [release] waits for the transition in flight.
      */
-    fun handleBindingLost(stillBound: () -> Boolean, release: () -> Unit) {
+    fun handleBindingLost(stillBound: () -> Boolean, release: suspend () -> Unit) {
         val stopped = synchronized(runLock) {
             if (!stillBound()) return
             val lost = runtime
@@ -324,13 +324,17 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
 
     fun pause(channel: ServiceChannel, revision: Int, expected: Int?): Boolean {
         change {
-            val previous = currentCommand()
+            val previous = currentCommand() ?: return false
             if (!previous.accepts(channel, expected)) return false
             coreReady = true
+            if (previous.delivery is Delivery.Paused) {
+                command = Command(channel, revision, previous.request, previous.open, Delivery.Paused)
+                return@change null
+            }
             val req = replace(false)
-            command = Command(channel, revision, req, requireNotNull(previous).open, Delivery.Paused)
+            command = Command(channel, revision, req, previous.open, Delivery.Paused)
             tracked { enterStandbyAndStopActive(req, previous) }
-        }.start()
+        }?.start()
         return true
     }
 

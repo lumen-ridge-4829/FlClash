@@ -20,6 +20,7 @@ import com.follow.clash.service.NetworkObserver
 internal object WifiSsidMonitor {
     private const val DEBOUNCE_MILLIS = 500L
     private const val MAX_RETRIES = 3
+    private const val HANDOVER_MILLIS = 3_500L
 
     private sealed interface Reading {
         data object Unavailable : Reading
@@ -40,6 +41,12 @@ internal object WifiSsidMonitor {
     private var retries = 0
     private val evaluateRunnable = Runnable { evaluate() }
     private val lookupTimeout = Runnable { evaluate(timedOut = true) }
+    private var handoverNetwork: Network? = null
+    private var handoverExpired = false
+    private val handoverTimeout = Runnable {
+        handoverExpired = true
+        evaluate()
+    }
     private val physicalListener: () -> Unit = { handler.post { networkChanged() } }
 
     fun setListener(callback: (String?) -> Unit) {
@@ -59,6 +66,7 @@ internal object WifiSsidMonitor {
                 restart()
             } else {
                 NetworkObserver.removeListener(physicalListener)
+                trackHandover(null)
                 stopIfIdle()
                 if (lastReport is Reading.Wifi) listener?.invoke(null)
                 lastReport = null
@@ -83,6 +91,11 @@ internal object WifiSsidMonitor {
     }
 
     private fun networkChanged() {
+        val previous = lastReport as? Reading.Wifi
+        val physical = NetworkObserver.physical?.network
+        if (policyRequested && previous != null && physical != null) {
+            trackHandover(physical.takeUnless { it == previous.network }, DEBOUNCE_MILLIS)
+        }
         if (policyRequested || pendingLookups.isNotEmpty()) restart(DEBOUNCE_MILLIS)
     }
 
@@ -107,12 +120,15 @@ internal object WifiSsidMonitor {
         val wifi = reading as? Reading.Wifi
         val previous = lastReport as? Reading.Wifi
         val unresolved = reading != Reading.OutsideWifi && wifi?.ssid == null
-        if (!timedOut && policyRequested) {
+        if (!timedOut && policyRequested && reading != Reading.Unavailable) {
+            val replacement = wifi?.network?.takeIf { unresolved && previous != null && it != previous.network }
+            trackHandover(replacement)
             when {
                 !unresolved -> publish(reading)
-                wifi != null && previous != null && previous.network != wifi.network &&
-                    (allowed == false || retries == MAX_RETRIES) ->
+                replacement != null && (allowed == false || handoverExpired) -> {
+                    trackHandover(null)
                     publish(Reading.OutsideWifi)
+                }
             }
         }
         if (pendingLookups.isNotEmpty() && (timedOut || !unresolved || allowed == false)) {
@@ -128,6 +144,14 @@ internal object WifiSsidMonitor {
             handler.removeCallbacks(evaluateRunnable)
             handler.postDelayed(evaluateRunnable, DEBOUNCE_MILLIS shl retries++)
         }
+    }
+
+    private fun trackHandover(network: Network?, debounce: Long = 0L) {
+        if (handoverNetwork == network) return
+        handler.removeCallbacks(handoverTimeout)
+        handoverNetwork = network
+        handoverExpired = false
+        if (network != null) handler.postDelayed(handoverTimeout, debounce + HANDOVER_MILLIS)
     }
 
     private fun publish(reading: Reading) {

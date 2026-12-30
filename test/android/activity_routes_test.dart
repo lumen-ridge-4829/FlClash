@@ -15,22 +15,44 @@ void main() {
       .findAllElements(tag)
       .map((node) => node.getAttribute('android:name'));
 
-  test('install-config targets the single task shared by UI entry points', () {
+  test('the launcher keeps the activities above the Flutter UI intact', () {
     final main = activity('.MainActivity');
-    expect(main.getAttribute('android:launchMode'), 'singleTask');
+    expect(main.getAttribute('android:launchMode'), 'singleTop');
     expect(main.getAttribute('android:exported'), 'true');
+    expect(names(main, 'action'), ['android.intent.action.MAIN']);
     expect(
       names(main, 'category'),
-      contains('android.intent.category.LAUNCHER'),
+      unorderedEquals([
+        'android.intent.category.LAUNCHER',
+        'android.intent.category.LEANBACK_LAUNCHER',
+      ]),
     );
+    final deepLinks = main
+        .findElements('meta-data')
+        .singleWhere(
+          (node) =>
+              node.getAttribute('android:name') ==
+              'flutter_deeplinking_enabled',
+        );
+    expect(deepLinks.getAttribute('android:value'), 'false');
+  });
+
+  test('links and tile preferences enter through a transient activity', () {
+    final entry = activity('.OpenAppActivity');
+    expect(entry.getAttribute('android:exported'), 'true');
+    expect(entry.getAttribute('android:launchMode') ?? 'standard', 'standard');
+    expect(entry.getAttribute('android:taskAffinity'), '');
+    expect(entry.getAttribute('android:excludeFromRecents'), 'true');
+    expect(entry.getAttribute('android:noHistory'), 'true');
+    expect(entry.getAttribute('android:theme'), '@style/TransparentTheme');
     expect(
-      names(main, 'action'),
-      containsAll([
-        'android.intent.action.MAIN',
+      names(entry, 'action'),
+      unorderedEquals([
+        'android.intent.action.VIEW',
         'android.service.quicksettings.action.QS_TILE_PREFERENCES',
       ]),
     );
-    final view = main
+    final view = entry
         .findElements('intent-filter')
         .singleWhere(
           (filter) =>
@@ -44,22 +66,13 @@ void main() {
       ]),
     );
     final data = view.findElements('data');
-    expect(
-      data.map((node) => node.getAttribute('android:host')),
-      contains('install-config'),
-    );
+    expect(data.map((node) => node.getAttribute('android:host')).nonNulls, [
+      'install-config',
+    ]);
     expect(
       data.map((node) => node.getAttribute('android:scheme')).nonNulls,
       unorderedEquals(protocolSchemes),
     );
-    final deepLinks = main
-        .findElements('meta-data')
-        .singleWhere(
-          (node) =>
-              node.getAttribute('android:name') ==
-              'flutter_deeplinking_enabled',
-        );
-    expect(deepLinks.getAttribute('android:value'), 'false');
   });
 
   test('quick actions keep their own standard activity outside Recents', () {

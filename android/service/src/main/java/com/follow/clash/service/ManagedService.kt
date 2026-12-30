@@ -32,6 +32,8 @@ internal fun Service.notifyVpnRevoked(run: RunId) {
     BroadcastAction.VPN_REVOKED.sendBroadcast { putRunId(run) }
 }
 
+suspend fun stopServiceListener() = serviceTunnels.stopListener(Core::stopListener)
+
 // Memory callbacks run on the main thread, and a Core call can wait there for a
 // session to open.
 private val coreMemoryCalls =

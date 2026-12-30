@@ -233,39 +233,68 @@ class CoreClientTest {
         assertEquals(listOf(core.idOf("a")), core.cancelled())
     }
 
-    @Test
-    fun `a stop timeout cancels only that call and its late answer cannot complete the next attach`() {
-        val core = FakeCore { _, _ -> null }
-        val client = CoreClient(core)
-        val error = assertThrows(CoreCallException::class.java) {
-            client.call("tun.stop", timeoutMillis = 100)
+    @Test(timeout = 10_000)
+    fun `an admitted tunnel stop outlives a slow apply without sending cancel`() {
+        val sent = CountDownLatch(1)
+        val core = FakeCore { _, _ -> null }.apply {
+            onSend = { method ->
+                if (method == "tun.stop") sent.countDown()
+                true
+            }
         }
-        assertEquals("timeout", error.kind)
-        val stopped = core.idOf("tun.stop")
-        assertEquals(listOf(stopped), core.cancelled())
+        val client = CoreClient(core, timeoutMillis = 50, asyncTimeoutMillis = 50)
+        val stop = CompletableFuture.runAsync { client.stopTun() }
+        try {
+            assertTrue(sent.await(2, TimeUnit.SECONDS))
+            assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                stop.get(2_500, TimeUnit.MILLISECONDS)
+            }
+            assertEquals(listOf("core.hello", "tun.stop"), core.methods())
+            assertTrue(core.cancelled().isEmpty())
+            core.push("""{"jsonrpc":"2.0","id":${core.idOf("tun.stop")},$RESULT}""")
+            stop.get(2, TimeUnit.SECONDS)
+        } finally {
+            client.close()
+        }
+    }
 
-        val next = client.callAsync("tun.start")
-        core.push("""{"jsonrpc":"2.0","id":$stopped,$RESULT}""")
-        assertFalse(next.isDone)
-        core.push("""{"jsonrpc":"2.0","id":${core.idOf("tun.start")},$RESULT}""")
-        assertTrue(next.get(5, TimeUnit.SECONDS)!!.isJsonObject)
+    @Test(timeout = 10_000)
+    fun `lost and refused tunnel stops reopen before acknowledging cleanup`() {
+        val core = FakeCore()
+        var attempts = 0
+        core.onSend = { method ->
+            method != "tun.stop" || when (++attempts) {
+                1 -> false
+                2 -> {
+                    core.release()
+                    false
+                }
+                else -> true
+            }
+        }
+        val client = CoreClient(core)
+        client.stopTun()
+        assertEquals(3, attempts)
+        assertEquals(3, core.opened)
+        assertTrue(core.cancelled().isEmpty())
         client.close()
     }
 
     @Test(timeout = 5_000)
-    fun `the stop budget includes a missing hello and releases that session`() {
+    fun `a missing hello retries the stop but a Core known absent needs no stop`() {
         val core = FakeCore().apply { hello = null }
-        val client = CoreClient(core)
-        val error = assertThrows(CoreCallException::class.java) {
-            client.call("tun.stop", timeoutMillis = 100)
-        }
-        assertEquals("timeout", error.kind)
-        assertEquals(listOf("core.hello"), core.methods())
+        val client = CoreClient(core, timeoutMillis = 100, log = { core.hello = helloAnswer() })
+        client.stopTun()
+        assertEquals(listOf("core.hello", "core.hello", "tun.stop"), core.methods())
         assertEquals(listOf(1L), core.closed)
+        client.close()
+        core.refuseOpen = true
+        client.stopTun()
+        assertEquals(2, core.opened)
     }
 
     @Test(timeout = 5_000)
-    fun `a stop cannot wait out another opener or send after that opener finishes`() {
+    fun `a stop queued behind another session opener still reaches the Core`() {
         val greeting = CountDownLatch(1)
         val core = FakeCore().apply {
             hello = null
@@ -277,17 +306,12 @@ class CoreClientTest {
         val client = CoreClient(core)
         val opening = CompletableFuture.supplyAsync { client.call("engine.state") }
         assertTrue(greeting.await(2, TimeUnit.SECONDS))
-        try {
-            val error = assertThrows(CoreCallException::class.java) {
-                client.call("tun.stop", timeoutMillis = 100)
-            }
-            assertEquals("timeout", error.kind)
-            assertTrue(core.closed.isEmpty())
-        } finally {
-            core.push("""{"jsonrpc":"2.0","id":${core.idOf("core.hello")},${helloAnswer()}}""")
-        }
+        val stop = CompletableFuture.runAsync { client.stopTun() }
+        core.push("""{"jsonrpc":"2.0","id":${core.idOf("core.hello")},${helloAnswer()}}""")
         opening.get(2, TimeUnit.SECONDS)
-        assertEquals(listOf("core.hello", "engine.state"), core.methods())
+        stop.get(2, TimeUnit.SECONDS)
+        assertEquals(1, core.opened)
+        assertEquals(listOf("core.hello", "engine.state", "tun.stop"), core.methods().sorted())
         client.close()
     }
 

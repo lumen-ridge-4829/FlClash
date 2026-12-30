@@ -15,6 +15,7 @@ import com.follow.clash.service.NetworkObserver
 import com.follow.clash.service.ProxyService
 import com.follow.clash.service.StandbyService
 import com.follow.clash.service.VpnService
+import com.follow.clash.service.stopServiceListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -75,7 +76,7 @@ private fun createAndroidServiceSystem(): ServiceSystem = object : ServiceSystem
 
     override fun startListener(): Result<Unit> = Core.startListener()
 
-    override fun stopListener() = Core.stopListener()
+    override suspend fun stopListener() = stopServiceListener()
 
     override suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding {
         return StandbyServiceBinding(StandbyService::class.intent, onLost)

@@ -83,13 +83,8 @@ object Core {
     }
 
     fun stopTun() {
-        try {
-            client.call("tun.stop", timeoutMillis = TUN_STOP_TIMEOUT_MILLIS)
-        } catch (error: CoreCallException) {
-            Log.w(TAG, "tun.stop failed: ${error.message}")
-        } finally {
-            NativeCore.setPlatformHost(null)
-        }
+        client.stopTun()
+        NativeCore.setPlatformHost(null)
     }
 
     fun startListener(): Result<Unit> = client.startEngine()
@@ -154,7 +149,6 @@ object Core {
     }
 
     private const val TAG = "FlClash"
-    private const val TUN_STOP_TIMEOUT_MILLIS = 2_000L
 }
 
 // The certificate's answer completes on the Core's frame thread, and the trust check reads the device's key store.

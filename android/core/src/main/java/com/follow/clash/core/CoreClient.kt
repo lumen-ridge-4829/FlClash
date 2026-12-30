@@ -6,6 +6,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -14,7 +15,6 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
 
 /**
  * An error answer of the Core; [kind] is the stable `error.data.kind`, [state] a conflict's `error.data.state`,
@@ -52,14 +52,6 @@ private class Call(
     val result: CompletableFuture<JsonElement?>,
 )
 
-private class Deadline(private val method: String, private val millis: Long) {
-    private val started = System.nanoTime()
-
-    fun remaining() = (millis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).coerceAtLeast(0)
-
-    fun timeout(cause: Throwable? = null) = CoreCallException("timeout", "$method did not answer in $millis ms", cause)
-}
-
 private class Watch(
     val callId: Long,
     val onBatch: (JsonElement) -> Unit,
@@ -92,7 +84,7 @@ class CoreClient(
     private val log: (String) -> Unit = {},
 ) {
     private val gson = Gson()
-    private val lock = ReentrantLock()
+    private val lock = Any()
     private val ids = AtomicLong()
     private val session = AtomicReference<Session?>()
 
@@ -111,11 +103,25 @@ class CoreClient(
     fun call(
         method: String,
         params: Any? = null,
-        timeoutMillis: Long? = null,
-    ): JsonElement? {
-        val deadline = timeoutMillis?.let { Deadline(method, it) }
-        val call = begin(method, params, deadline)
-        return await(call, deadline ?: Deadline(method, this.timeoutMillis))
+        timeoutMillis: Long = this.timeoutMillis,
+    ): JsonElement? = await(begin(method, params), method, timeoutMillis)
+
+    // The serial worker must wait: cancelling before the engine lock leaves the host's TUN open.
+    internal fun stopTun() {
+        var backoff = SESSION_REOPEN_DELAY_MILLIS
+        while (true) {
+            val stop = begin("tun.stop", null)
+            try {
+                stop.result.join()
+                return
+            } catch (error: CompletionException) {
+                val cause = error.cause as? CoreCallException ?: throw error
+                if (stop.session == null && cause.kind == CoreCallException.NOT_RUNNING) return
+                log("Retrying tun.stop: ${cause.message}")
+            }
+            Thread.sleep(backoff)
+            backoff = (backoff * 2).coerceAtMost(30_000L)
+        }
     }
 
     /** Passes a Core that is not running, and no other failure. */
@@ -135,20 +141,24 @@ class CoreClient(
     ): JsonObject? {
         val call = begin(method, params + ("credit" to 0))
         try {
-            return await(call, Deadline(method, timeoutMillis)) as? JsonObject
+            return await(call, method, timeoutMillis) as? JsonObject
         } finally {
             cancel(call)
         }
     }
 
-    private fun await(call: Call, deadline: Deadline): JsonElement? {
+    private fun await(
+        call: Call,
+        method: String,
+        timeoutMillis: Long,
+    ): JsonElement? {
         try {
-            return call.result.get(deadline.remaining(), TimeUnit.MILLISECONDS)
+            return call.result.get(timeoutMillis, TimeUnit.MILLISECONDS)
         } catch (error: ExecutionException) {
             throw error.cause as? CoreCallException ?: CoreCallException(null, error.message.orEmpty(), error)
         } catch (error: TimeoutException) {
             if (call.result.cancel(true)) cancel(call)
-            throw deadline.timeout(error)
+            throw CoreCallException("timeout", "$method did not answer in $timeoutMillis ms", error)
         }
     }
 
@@ -247,7 +257,6 @@ class CoreClient(
     private fun begin(
         method: String,
         params: Any?,
-        deadline: Deadline? = null,
         onLost: (() -> Unit)? = null,
         onResult: ((Session, Long, JsonObject) -> Unit)? = null,
     ): Call {
@@ -255,9 +264,7 @@ class CoreClient(
         val future = CompletableFuture<JsonElement?>()
         val live =
             try {
-                ensureReady(deadline).also {
-                    if (deadline?.remaining() == 0L) throw deadline.timeout()
-                }
+                ensureReady()
             } catch (error: CoreCallException) {
                 future.completeExceptionally(error)
                 return Call(id, null, future)
@@ -305,14 +312,9 @@ class CoreClient(
     }
 
     /** Only openers wait on each other here: a session's end must not wait out another's hello. */
-    private fun ensureReady(deadline: Deadline?): Session {
+    private fun ensureReady(): Session {
         session.get()?.let { return it }
-        if (deadline == null) {
-            lock.lock()
-        } else if (!lock.tryLock(deadline.remaining(), TimeUnit.MILLISECONDS)) {
-            throw deadline.timeout()
-        }
-        try {
+        synchronized(lock) {
             session.get()?.let { return it }
             val opening = Session()
             val opened =
@@ -344,22 +346,16 @@ class CoreClient(
                 check(!opening.ended.get() && transport.send(opened, envelope(id, "core.hello", greeting))) {
                     "the core refused the session"
                 }
-                val greeted = hello.get(deadline?.remaining() ?: timeoutMillis, TimeUnit.MILLISECONDS) as? JsonObject
+                val greeted = hello.get(timeoutMillis, TimeUnit.MILLISECONDS) as? JsonObject
                 val limit = greeted?.getAsJsonObject("limits")?.get("maxMessage")
                 opening.maxMessage = checkNotNull(limit) { "the hello names no message limit" }.asLong
             } catch (error: Exception) {
-                val failure = if (deadline != null && error is TimeoutException) {
-                    deadline.timeout(error)
-                } else {
-                    CoreCallException("unavailable", "the core did not greet: ${error.message}", error)
-                }
+                val failure = CoreCallException("unavailable", "the core did not greet: ${error.message}", error)
                 end(opening, failure)
                 throw failure
             }
             session.set(opening)
             return opening
-        } finally {
-            lock.unlock()
         }
     }
 

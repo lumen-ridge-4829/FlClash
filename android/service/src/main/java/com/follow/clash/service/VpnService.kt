@@ -20,12 +20,11 @@ import com.follow.clash.service.models.tunMtu
 import com.follow.clash.service.modules.ServiceModules
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import android.net.VpnService as SystemVpnService
 
 class VpnService : SystemVpnService(), ManagedService, RunResources {
     private val modules = ServiceModules(this)
-    private val runs = ManagedRuns(this, tunnels)
+    private val runs = ManagedRuns(this, serviceTunnels)
     private val binder = LocalBinder()
 
     override fun onDestroy() {
@@ -192,7 +191,6 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
     override fun stop() {
         try {
             runs.end()
-            tunnels.awaitCleanup()
         } finally {
             stopSelf()
         }
@@ -204,8 +202,5 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
 
     companion object {
         private const val LOCAL_HOST = "127.0.0.1"
-        private val tunnels = TunnelQueue(
-            Executors.newSingleThreadExecutor { task -> Thread(task, "vpn-tunnel").apply { isDaemon = true } },
-        )
     }
 }

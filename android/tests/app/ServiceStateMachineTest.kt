@@ -280,7 +280,7 @@ private class FakeSystem(private val service: FakeService) : ServiceSystem {
         return Result.success(Unit)
     }
 
-    override fun stopListener() {
+    override suspend fun stopListener() {
         beforeStopListener?.invoke()
         listenerStops++
         events += "listener_stop"
@@ -3933,6 +3933,36 @@ class ServiceStateMachineTest {
         assertNull(machine.changes.value!!.failure)
         machine.handleStopAction().await()
         assertEquals(2, host.system.standbyUnbinds)
+    }
+
+    @Test
+    fun `a repeated Flutter pause retains the revoked run during standby handoff`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val machine = host.machine
+        val wire = wire(host)
+        machine.sync(configuredState().copy(excludeSSIDs = listOf("Office")))
+        wire.command("claim", 1).await()
+        wire.command("start", 1, options = vpnOptions()).await()
+        val handoff = CompletableDeferred<Unit>()
+        host.system.beforeStandby = { handoff.await() }
+        machine.onSsidChanged("Office")
+        testScheduler.runCurrent()
+        assertEquals(1, host.system.standbyBinds)
+        assertTrue(machine.changes.value!!.paused)
+        assertEquals(0L, wire.command("pause", 2, 1).await())
+        assertEquals(2, machine.changes.value!!.owner)
+        val run = requireNotNull(host.service.revoke())
+        val revoked = machine.handleBroadcast(BroadcastAction.VPN_REVOKED, run.extras()::get)
+        handoff.complete(Unit)
+        revoked.await()
+        testScheduler.runCurrent()
+        machine.onSsidChanged("Cafe")
+        testScheduler.runCurrent()
+        assertEquals(1, host.startCalls)
+        assertEquals(1, host.system.standbyBinds)
+        assertFalse(host.system.standbyActive)
+        assertFalse(machine.changes.value!!.wanted)
+        assertTrue(machine.changes.value!!.settled)
     }
 
     @Test

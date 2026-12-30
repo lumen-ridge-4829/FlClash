@@ -207,8 +207,8 @@ void main() {
     expect(requests, ['1']);
   });
 
-  test('overlapping manual resource batches share three downloads', () async {
-    await database.scriptsDao.setAll([
+  Future<List<Script>> holdFirstThreeScripts() async {
+    final scripts = [
       for (var i = 1; i <= 5; i++)
         Script(
           id: i,
@@ -217,11 +217,21 @@ void main() {
           url: url('$i'),
           lastUpdateTime: DateTime.utc(2000),
         ),
-    ]);
-    when(() => mocks.api.updateGeo(any())).thenAnswer((_) async {});
+    ];
+    await database.scriptsDao.setAll(scripts);
+    final geo = container.read(geoResourceActionProvider.notifier);
+    when(() => mocks.api.updateGeo(any())).thenAnswer((call) async {
+      final name = call.positionalArguments.single as String;
+      geo.handleCoreUpdate(name, ResourcePhase.updated, '');
+    });
     for (final id in ['1', '2', '3']) {
       hold(id);
     }
+    return scripts;
+  }
+
+  test('overlapping manual resource batches share three downloads', () async {
+    await holdFirstThreeScripts();
     final first = resources.updateAll();
     final second = resources.updateAll();
     await Future.wait([for (final gate in arrived.values) gate.future]);
@@ -232,6 +242,73 @@ void main() {
     expect(await first, isEmpty);
     expect(await second, isEmpty);
     expect(requests, unorderedEquals(['1', '2', '3', '4', '5']));
+  });
+
+  test(
+    'a manual batch leaves queued script edits and deletions alone',
+    () async {
+      final scripts = await holdFirstThreeScripts();
+      final edited = scripts[3];
+      final deleted = scripts[4];
+      for (final script in [edited, deleted]) {
+        await File(await script.path).writeAsStringAtomically('original');
+      }
+      final batch = resources.updateAll();
+      await Future.wait([for (final gate in arrived.values) gate.future]);
+      final queued = container.read(updatingKeysProvider);
+      final editor = container.read(scriptsActionProvider.notifier);
+      expect(await editor.save('Edited', 'mine', id: edited.id), isTrue);
+      await editor.deleteScript(deleted.id);
+      final remaining = container.read(updatingKeysProvider);
+      for (final gate in blocked.values) {
+        gate.complete();
+      }
+      expect(await batch, isEmpty);
+      final saved = await database.scriptsDao.get(edited.id).getSingle();
+      expect(
+        (saved.label, saved.url, await saved.content),
+        ('Edited', edited.url, 'mine'),
+      );
+      expect(
+        await database.scriptsDao.get(deleted.id).getSingleOrNull(),
+        isNull,
+      );
+      expect(await File(await deleted.path).exists(), isFalse);
+      expect(requests, unorderedEquals(['1', '2', '3']));
+      expect(queued, unorderedEquals(scripts.map((s) => s.updatingKey)));
+      expect(
+        remaining,
+        unorderedEquals(scripts.take(3).map((s) => s.updatingKey)),
+      );
+      expect(container.read(updatingKeysProvider), isEmpty);
+    },
+  );
+
+  test('a newer same-URL script wins before and during download', () async {
+    final scripts = await holdFirstThreeScripts();
+    final batch = resources.updateAll();
+    await Future.wait([for (final gate in arrived.values) gate.future]);
+    final restored = [
+      for (final script in [scripts.first, scripts[3]])
+        script.copyWith(lastUpdateTime: DateTime.utc(2001)),
+    ];
+    await database.batch(
+      (b) => database.scriptsDao.putAllWithBatch(b, restored),
+    );
+    for (final script in restored) {
+      await File(await script.path).writeAsStringAtomically('restored');
+    }
+    for (final gate in blocked.values) {
+      gate.complete();
+    }
+    expect(await batch, isEmpty);
+    expect(requests, unorderedEquals(['1', '2', '3', '5']));
+    for (final script in restored) {
+      final row = await database.scriptsDao.get(script.id).getSingle();
+      expect(row.lastUpdateTime.toUtc(), script.lastUpdateTime);
+      expect(await row.content, 'restored');
+    }
+    expect(container.read(updatingKeysProvider), isEmpty);
   });
 
   test('a failed file stat does not skip the next rule set', () async {

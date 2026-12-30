@@ -33,7 +33,7 @@ internal interface ServiceSystem {
 
     fun startListener(): Result<Unit>
 
-    fun stopListener()
+    suspend fun stopListener()
 
     suspend fun bindStandby(onLost: (String) -> Unit): StandbyBinding
 
@@ -52,7 +52,7 @@ internal interface ServiceBinding {
 internal class ServiceRunner(
     private val system: ServiceSystem,
     private val log: (String) -> Unit,
-    private val onLost: (stillBound: () -> Boolean, release: () -> Unit) -> Unit,
+    private val onLost: (stillBound: () -> Boolean, release: suspend () -> Unit) -> Unit,
 ) {
     private val generation = Random.nextLong()
 
@@ -209,9 +209,12 @@ internal class ServiceRunner(
     }
 
     // The Core listens exactly while a run exists, so every path that ends one closes it.
-    private fun release(unbind: Boolean = true) {
+    private suspend fun release(unbind: Boolean = true) {
         if (unbind) bound?.binding?.unbind()
-        system.stopListener()
-        bound = null
+        try {
+            system.stopListener()
+        } finally {
+            bound = null
+        }
     }
 }

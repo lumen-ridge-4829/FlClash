@@ -4,6 +4,9 @@ import com.follow.clash.common.AccessControlMode
 import com.follow.clash.common.RunId
 import com.follow.clash.service.models.AccessControlProps
 import com.follow.clash.service.models.VpnOptions
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -49,7 +52,8 @@ private class Resources : RunResources {
         duringStopModules()
     }
 
-    override fun openTunnel(options: VpnOptions): Tunnel {
+    override fun openTunnel(options: VpnOptions): Tunnel? {
+        if (!options.enable) return null
         duringOpen()
         return object : Tunnel {
             override fun attach() {
@@ -105,7 +109,7 @@ class TunnelQueueTest {
             release.countDown()
         }
         assertTrue(start.get(5, TimeUnit.SECONDS).exceptionOrNull() is IllegalStateException)
-        tunnels.awaitCleanup()
+        worker.submit {}.get(2, TimeUnit.SECONDS)
         assertEquals(listOf("modules up", "attach", "modules down", "detach"), resources.events)
     }
 
@@ -138,7 +142,7 @@ class TunnelQueueTest {
             release.countDown()
         }
         assertTrue(start.get(5, TimeUnit.SECONDS).exceptionOrNull() is IllegalStateException)
-        queue.awaitCleanup()
+        worker.submit {}.get(2, TimeUnit.SECONDS)
         assertEquals(listOf("modules up", "modules down", "discard"), replacement.events)
     }
 
@@ -157,7 +161,7 @@ class TunnelQueueTest {
         val stopped = callers.submit<List<String>> {
             stopping.countDown()
             assertNull(runs.end())
-            tunnels.awaitCleanup()
+            runBlocking { tunnels.stopListener {} }
             resources.events.toList()
         }
         assertEquals(first, revoked.get(5, TimeUnit.SECONDS))
@@ -165,6 +169,79 @@ class TunnelQueueTest {
             listOf("modules up", "attach", "modules down", "detach"),
             stopped.get(5, TimeUnit.SECONDS),
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a caller can leave a slow stop without letting the next descriptor overtake cleanup`() = runTest {
+        val stopping = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val submitted = CountDownLatch(4)
+        val queue = TunnelQueue { task ->
+            worker.execute(task)
+            submitted.countDown()
+        }
+        val previous = ManagedRuns(resources, queue)
+        resources.duringDetach = {
+            stopping.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            resources.events += "closed"
+        }
+        previous.start(first, options) { true }
+        val ended = callers.submit<RunId?> { previous.end() }
+        try {
+            assertEquals(first, ended.get(1, TimeUnit.SECONDS))
+            assertTrue(stopping.await(1, TimeUnit.SECONDS))
+            assertFalse(previous.holds(first))
+            queue.stopListener { resources.events += "listeners closed" }
+            assertEquals(2_000L, testScheduler.currentTime)
+            val replacement = Resources().apply {
+                duringAttach = { resources.events += "new descriptor" }
+            }
+            val next = ManagedRuns(replacement, queue)
+            val start = callers.submit { next.start(second, options) { true } }
+            assertTrue(submitted.await(1, TimeUnit.SECONDS))
+            assertFalse(start.isDone)
+            assertEquals(listOf("modules up"), replacement.events)
+            release.countDown()
+            start.get(2, TimeUnit.SECONDS)
+            assertEquals(listOf("closed", "listeners closed", "new descriptor"), resources.events.takeLast(3))
+            assertTrue(next.holds(second))
+            next.end()
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `a proxy run waits for the previous VPN to release its listeners`() {
+        val stopping = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val submitted = CountDownLatch(3)
+        val queue = TunnelQueue { task ->
+            worker.execute(task)
+            submitted.countDown()
+        }
+        val previous = ManagedRuns(resources, queue)
+        resources.duringDetach = {
+            stopping.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        previous.start(first, options) { true }
+        previous.end()
+        val proxy = ManagedRuns(Resources(), queue)
+        try {
+            assertTrue(stopping.await(2, TimeUnit.SECONDS))
+            val start = callers.submit { proxy.start(second, options.copy(enable = false)) { true } }
+            assertTrue(submitted.await(2, TimeUnit.SECONDS))
+            assertFalse(start.isDone)
+            release.countDown()
+            start.get(2, TimeUnit.SECONDS)
+            assertTrue(proxy.holds(second))
+            proxy.end()
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test
@@ -175,13 +252,13 @@ class TunnelQueueTest {
         next.start(second, options) { true }
 
         assertEquals(first, runs.end())
-        tunnels.awaitCleanup()
+        worker.submit {}.get(2, TimeUnit.SECONDS)
         assertTrue(next.holds(second))
         assertEquals(listOf("modules up", "attach"), replacement.events)
-        assertEquals(listOf("modules up", "attach", "modules down"), resources.events)
+        assertEquals(listOf("modules up", "attach", "detach", "modules down"), resources.events)
 
         assertEquals(second, next.end())
-        tunnels.awaitCleanup()
+        worker.submit {}.get(2, TimeUnit.SECONDS)
         assertEquals(listOf("modules up", "attach", "modules down", "detach"), replacement.events)
     }
 }

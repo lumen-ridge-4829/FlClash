@@ -46,14 +46,7 @@ class ResourcesAction extends _$ResourcesAction {
     final geoResourceAction = ref.read(geoResourceActionProvider.notifier);
     final failures = <UpdatingMessage>[];
     final pool = TaskPool(_maxManualDownloads);
-    Future<void> update(
-      String key,
-      String label,
-      Future<void> Function() task,
-    ) => pool.run(() async {
-      if (!ref.mounted || ref.read(updatingKeysProvider).contains(key)) {
-        return;
-      }
+    Future<void> report(String label, Future<void> Function() task) async {
       try {
         await task();
       } catch (e) {
@@ -64,6 +57,17 @@ class ResourcesAction extends _$ResourcesAction {
           ),
         );
       }
+    }
+
+    Future<void> update(
+      String key,
+      String label,
+      Future<void> Function() task,
+    ) => pool.run(() async {
+      if (!ref.mounted || ref.read(updatingKeysProvider).contains(key)) {
+        return;
+      }
+      await report(label, task);
     });
 
     final (iconSets, scripts, providers, modules) = await (
@@ -72,6 +76,7 @@ class ResourcesAction extends _$ResourcesAction {
       database.clashProvidersDao.query().get(),
       database.mitmModulesDao.query().get(),
     ).wait;
+    if (!ref.mounted) return failures;
     await Future.wait([
       for (final geoResource in GeoResource.values)
         update(
@@ -97,11 +102,13 @@ class ResourcesAction extends _$ResourcesAction {
             () => updateRuleProvider(provider),
           ),
       for (final script in scripts)
-        if (script.url != null)
-          update(
-            script.updatingKey,
+        if (script.url != null &&
+            !ref.read(updatingKeysProvider).contains(script.updatingKey))
+          report(
             script.label,
-            () => ref.read(scriptsActionProvider.notifier).updateScript(script),
+            () => ref
+                .read(scriptsActionProvider.notifier)
+                ._refresh(script, pool: pool),
           ),
       for (final module in modules)
         if (module.isRemote)

@@ -28,6 +28,9 @@ val ComponentName.intent: Intent
         component = this@intent
     }
 
+val mainIntent: Intent
+    get() = Intent.makeMainActivity(Components.mainActivity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
 val QuickAction.action: String
     get() = "${GlobalState.application.packageName}.action.${this.name}"
 

@@ -43,10 +43,13 @@ class ScriptsDao extends DatabaseAccessor<Database> with _$ScriptsDaoMixin {
     });
   });
 
-  /// False once [source] is gone or reads from another URL.
+  /// A same-source refresh must not replace a newer saved version.
   Future<bool> change(Script source, String? label, String? url) async {
     final write = scripts.update()
       ..where((t) => t.id.equals(source.id) & t.url.equalsNullable(source.url));
+    if (url != null && url == source.url) {
+      write.where((t) => t.lastUpdateTime.equals(source.lastUpdateTime));
+    }
     final rows = await write.write(
       ScriptsCompanion(
         label: Value.absentIfNull(label),

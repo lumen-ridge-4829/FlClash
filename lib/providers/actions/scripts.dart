@@ -23,7 +23,7 @@ class ScriptsAction extends _$ScriptsAction {
           label: label,
           create: id == null,
         );
-        if (edited && ref.mounted) {
+        if (saved && edited && ref.mounted) {
           ref.read(updatingKeysProvider.notifier).stopKeys([key]);
         }
         return saved;
@@ -32,11 +32,16 @@ class ScriptsAction extends _$ScriptsAction {
   Future<void> deleteScript(int id) => _writes.run(() async {
     final file = File(await appPath.getScriptPath('$id'));
     if (!ref.mounted) return;
-    await database.transaction(() async {
+    final script = await database.transaction(() async {
+      final script = await database.scriptsDao.get(id).getSingleOrNull();
       await database.scripts.remove((t) => t.id.equals(id));
       await file.safeDelete();
+      return script;
     });
     if (!ref.mounted) return;
+    if (script != null) {
+      ref.read(updatingKeysProvider.notifier).stopKeys([script.updatingKey]);
+    }
     final inUse = ref.read(currentProfileProvider)?.scriptId == id;
     ref
         .read(profilesProvider.notifier)
@@ -51,22 +56,43 @@ class ScriptsAction extends _$ScriptsAction {
       .read(setupActionProvider.notifier)
       .applyProfileDebounce(silence: true);
 
-  Future<void> updateScript(Script script) => changeUrl(script, script.url!);
+  Future<void> updateScript(Script script) => _refresh(script);
 
   /// False when [script] was deleted, moved or edited during the download.
-  Future<bool> changeUrl(Script script, String url) async {
+  Future<bool> changeUrl(Script script, String url) =>
+      _refresh(script, moveTo: url);
+
+  Future<bool> _refresh(Script script, {String? moveTo, TaskPool? pool}) async {
     final keys = ref.read(updatingKeysProvider.notifier);
     final operation = keys.start(script.updatingKey);
-    try {
+    bool active() =>
+        ref.mounted && keys.isActive(script.updatingKey, operation);
+
+    Future<bool> download() async {
+      if (pool != null) {
+        if (!active()) return false;
+        final latest = await database.scriptsDao
+            .get(script.id)
+            .getSingleOrNull();
+        if (!active() ||
+            latest == null ||
+            latest.url != script.url ||
+            latest.lastUpdateTime != script.lastUpdateTime) {
+          return false;
+        }
+      }
+      final url = moveTo ?? script.url!;
       final response = await request.getTextResponseForUrl(url);
-      return await _writes.run(
+      return _writes.run(
         () async =>
-            ref.mounted &&
-            keys.isActive(script.updatingKey, operation) &&
-            await _publish(script, response.data ?? '', url: url),
+            active() && await _publish(script, response.data ?? '', url: url),
       );
+    }
+
+    try {
+      return await (pool?.run(download) ?? download());
     } finally {
-      keys.stop(script.updatingKey, operation);
+      if (ref.mounted) keys.stop(script.updatingKey, operation);
     }
   }
 

@@ -48,8 +48,8 @@ String? _installConfigUrl(Uri uri) {
 
 const _linkChannel = MethodChannel('$packageName/link');
 
-/// The links Android hands MainActivity. The plugin holds those that come
-/// before `takeLinks` and pushes the rest, holding again any nobody takes.
+/// Android queues links until `takeLinks` and pushes later arrivals,
+/// holding any unhandled link for the next listener.
 @visibleForTesting
 Stream<Uri> androidLinks([MethodChannel channel = _linkChannel]) {
   late final StreamController<Uri> controller;

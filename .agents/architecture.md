@@ -370,8 +370,8 @@ Android publishes the service state to Flutter on the service observation EventC
   Dart and a same-mode adoption keeps the run clock. App HTTP keeps the local proxy through disconnection and
   listener startup, with the usual direct path before startup and while paused.
 - A stop can withdraw consent before configuration returns. Idle edits need a settled observation and no pending
-  stop receipt. The binding stays visible through listener release. Each submitted job also counts until it
-  finishes, including a failed setup that never bound. Stopping an unbound offer or claim also counts through
+  stop receipt. The binding stays visible while the host waits for the listener stop receipt. Each submitted job
+  counts until it finishes, including a failed setup that never bound. Stopping an unbound offer or claim counts through
   service and listener cleanup. Only a submitted successor can take over that work. Stops never wait for setup.
 - Flutter sends `claim` before reading options or building a profile. The service channel takes intent changes
   immediately. A conditional rollback checks the current controller. Once the host has taken a start,
@@ -411,6 +411,9 @@ Android publishes the service state to Flutter on the service observation EventC
 - Both services keep their run in `ManagedRuns`. `end()` (a stop, a revoke, `onDestroy`) ends the run at once,
   without waiting for a start in flight, and then releases only what that run took: its modules and the tunnel the
   Core holds. A tunnel opened for a run ended or no longer wanted meanwhile is discarded, never handed to the Core.
+  The host waits at most two seconds for the stop receipt. The serial tunnel worker keeps waiting for `tun.stop`
+  and retries a lost call until the Core acknowledges it or is known to be absent. Both a new descriptor handoff
+  and a proxy-only start wait behind that cleanup, since stopping the old device also closes listeners.
   Closing `CoreLib` only ends Dart's own Core session: Android keeps an
   established `VpnService` alive through its own connection, so a binding dropped on exit left a tunnel that was
   reported as running but that neither a stop nor a revoke could reach.
@@ -2041,9 +2044,10 @@ a Dock reopen asked for the window) shows nothing natively.
   `WM_COPYDATA` from `flclash_forward_links`; on Linux the runner's `command_line` handler activates the `open-link`
   action, or holds them under the `flclash-pending-links` object data until the module adds it. On macOS the app
   delegate installs the `kAEGetURL` handler in `applicationWillFinishLaunching`, holds events until the module calls
-  `takePendingLinks`, and posts `FlClashApplicationOpenLink` after. Android links come from `LinkPlugin`, which holds
-  the launch intent and any `onNewIntent` link until Dart calls `takeLinks`. Registering the schemes is not part of
-  this; `LinkManager` drops any scheme outside `protocolSchemes`.
+  `takePendingLinks`, and posts `FlClashApplicationOpenLink` after. On Android, `OpenAppActivity` hands install-config
+  links to `AppLinks` and brings the existing task forward with any permission dialog or picker still on top.
+  A cold launch uses the same main intent as the notification and launcher. `LinkPlugin` drains the queue when Dart
+  calls `takeLinks`, then pushes new arrivals. `LinkManager` drops any scheme outside `protocolSchemes`.
 - Linux: GTK drops the placement of an unmapped window, so `hide` saves the geometry and the `map-event` handler
   applies it, then corrects the placement for 150 ms while the window manager settles (it may place the window
   after the map handler ran). `isPositionSupported` is X11-only; Wayland owns placement and re-shown windows land where
