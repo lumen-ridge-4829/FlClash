@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+part 'external_providers.dart';
 part 'generated/app.g.dart';
 
 @Riverpod(keepAlive: true)
@@ -245,31 +246,30 @@ class RequestCount extends _$RequestCount with AutoDisposeNotifierMixin {
 
 @Riverpod(keepAlive: true)
 class Providers extends _$Providers with AutoDisposeNotifierMixin {
-  int _latestRequest = 0;
-  int _publishedRevision = 0;
-  int get revision => _publishedRevision;
+  final _refreshes = _ProviderRefreshes();
+
+  int beginRefresh() => _refreshes.begin();
 
   @override
   List<ExternalProvider> build() => [];
 
-  void setProvider(ExternalProvider? provider) {
+  void setProvider(ExternalProvider? provider, {int? request}) {
     if (provider == null) return;
     final index = value.indexWhere((item) => item.name == provider.name);
     if (index == -1) return;
-    final newState = List<ExternalProvider>.from(value)..[index] = provider;
-    value = newState;
+    if (!_refreshes.accept(provider, request ?? beginRefresh())) return;
+    value = List<ExternalProvider>.from(value)..[index] = provider;
   }
 
   Future<void> syncProviders({bool Function()? isCurrent}) async {
     final api = ref.read(coreHandlerProvider).api;
     final session = api.readySession;
-    final request = ++_latestRequest;
+    final request = beginRefresh();
     final providers = await api.getExternalProviders();
     if (ref.mounted &&
-        request == _latestRequest &&
         session == api.readySession &&
-        (isCurrent?.call() ?? true)) {
-      _publishedRevision = request;
+        (isCurrent?.call() ?? true) &&
+        _refreshes.acceptList(providers, request)) {
       value = providers;
     }
   }

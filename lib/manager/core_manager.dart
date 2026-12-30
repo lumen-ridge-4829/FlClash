@@ -491,13 +491,11 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   Future<void> _onLoaded(String name, _ProviderSession session) async {
     final providers = ref.read(providersProvider.notifier);
-    final revision = providers.revision;
+    final request = providers.beginRefresh();
     try {
       final provider = await _core.api.getExternalProvider(name);
-      if (mounted &&
-          _providerSession == session &&
-          revision == providers.revision) {
-        providers.setProvider(provider);
+      if (mounted && _providerSession == session) {
+        providers.setProvider(provider, request: request);
       }
     } catch (error) {
       _providerError(error);

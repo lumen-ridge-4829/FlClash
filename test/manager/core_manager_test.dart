@@ -18,6 +18,7 @@ import 'package:fl_clash/providers/mitm.dart';
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/views/dashboard/widgets/profile_detail.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1871,9 +1872,7 @@ void main() {
 
   group('Core event batches', _batchTests);
 
-  testWidgets('a loaded provider event refreshes only that provider', (
-    tester,
-  ) async {
+  testWidgets('one loaded provider refreshes only itself', (tester) async {
     final harness = _harness();
     final container = await _pumpConnected(tester, harness);
     ExternalProvider provider(int count) => ExternalProvider(
@@ -1884,9 +1883,10 @@ void main() {
       updateAt: DateTime.fromMillisecondsSinceEpoch(0),
     );
     container.read(providersProvider.notifier).value = [provider(1)];
-    clearInteractions(harness.mocks.api);
+    final api = harness.mocks.api;
+    clearInteractions(api);
     when(
-      () => harness.mocks.api.provider('sub'),
+      () => api.provider('sub'),
     ).thenAnswer((_) async => _providerInfo('sub', 5));
 
     harness.feeds.events.add(const [
@@ -1900,8 +1900,8 @@ void main() {
     await tester.pump();
 
     expect(container.read(providersProvider).single.count, 5);
-    verify(() => harness.mocks.api.provider('sub')).called(1);
-    verifyNever(() => harness.mocks.api.providers());
+    verify(() => api.provider('sub')).called(1);
+    verifyNever(api.providers);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

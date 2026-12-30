@@ -28,6 +28,8 @@ class _RecordingProfiles extends TestProfiles {
 }
 
 void _batchTests() {
+  group('provider response order', _providerOrderTests);
+
   for (final count in [60, 300]) {
     testWidgets('$count providers refresh in a single publication', (
       tester,
@@ -359,4 +361,132 @@ void _batchTests() {
       expect(profiles.writes.last.selectedMap, {'g': 'r', 'h': 'q'});
     },
   );
+}
+
+void _providerOrderTests() {
+  late _Harness harness;
+  late ProviderContainer container;
+  late Completer<List<ProviderInfo>> list;
+  late List<Completer<ProviderInfo>> lookups;
+  late List<String> calls;
+  late List<(int, int)> published;
+
+  Future<void> connect(WidgetTester tester) async {
+    harness = _harness();
+    container = await _pumpConnected(tester, harness);
+    final api = harness.mocks.api;
+    when(() => api.readySession).thenReturn(1);
+    list = Completer<List<ProviderInfo>>();
+    lookups = [];
+    calls = [];
+    published = [];
+    when(api.providers).thenAnswer((_) {
+      calls.add('list');
+      return list.future;
+    });
+    when(() => api.provider(any())).thenAnswer((call) {
+      calls.add(call.positionalArguments.single as String);
+      final lookup = Completer<ProviderInfo>();
+      lookups.add(lookup);
+      return lookup.future;
+    });
+    container.read(providersProvider.notifier).value = [
+      providerOf(_providerInfo('p0', 0)),
+    ];
+    container.listen(providersProvider, (_, rows) {
+      final stats = profileStatsOf((groups: 0, proxies: 0, rules: 0), rows);
+      published.add((rows.first.count, stats.proxies));
+    });
+  }
+
+  Future<void> load(WidgetTester tester, List<String> names) async {
+    harness.feeds.events.add([
+      for (final name in names)
+        ResourceUpdateEvent(
+          kind: ResourceKind.proxyProvider,
+          name: name,
+          phase: ResourcePhase.unchanged,
+        ),
+    ]);
+    await tester.idle();
+  }
+
+  testWidgets('a lookup started during setup survives its older list', (
+    tester,
+  ) async {
+    await connect(tester);
+    final setup = container.read(providersProvider.notifier).syncProviders();
+    await load(tester, ['p0']);
+    expect(calls, ['list', 'p0']);
+    list.complete([_providerInfo('p0', 0)]);
+    await setup;
+    expect(published, [(0, 0)]);
+    lookups.single.complete(_providerInfo('p0', 1));
+    await tester.idle();
+    expect(published, [(0, 0), (1, 1)]);
+    expect(calls, ['list', 'p0']);
+  });
+
+  testWidgets('a newer lookup wins after a failed list', (tester) async {
+    await connect(tester);
+    await load(tester, ['p0']);
+    await load(tester, ['p1', 'p2', 'p3', 'p4']);
+    expect(calls, ['p0', 'list']);
+    list.completeError(TimeoutException('provider.list'));
+    await tester.idle();
+    await load(tester, ['p0']);
+    expect(calls, ['p0', 'list', 'p0']);
+    lookups.last.complete(_providerInfo('p0', 2));
+    await tester.idle();
+    expect(published, [(2, 2)]);
+    lookups.first.complete(_providerInfo('p0', 1));
+    await tester.idle();
+    expect(published, [(2, 2)]);
+    expect(calls, ['p0', 'list', 'p0']);
+  });
+
+  testWidgets('a late setup list keeps newer rows and supplies the rest', (
+    tester,
+  ) async {
+    await connect(tester);
+    final setup = container.read(providersProvider.notifier).syncProviders();
+    await load(tester, ['p0']);
+    lookups.single.complete(_providerInfo('p0', 1));
+    await tester.idle();
+    expect(published, [(1, 1)]);
+    list.complete([_providerInfo('p0', 0), _providerInfo('p1', 3)]);
+    await setup;
+    expect(published, [(1, 1), (1, 4)]);
+    expect(calls, ['list', 'p0']);
+  });
+
+  testWidgets('independent lookups can finish in reverse order', (
+    tester,
+  ) async {
+    await connect(tester);
+    final setup = container.read(providersProvider.notifier).syncProviders();
+    list.complete([_providerInfo('p0', 0), _providerInfo('p1', 0)]);
+    await setup;
+    await load(tester, ['p0', 'p1']);
+    lookups.last.complete(_providerInfo('p1', 2));
+    await tester.idle();
+    lookups.first.complete(_providerInfo('p0', 1));
+    await tester.idle();
+    expect(published, [(0, 0), (0, 2), (1, 3)]);
+    expect(calls, ['list', 'p0', 'p1']);
+  });
+
+  testWidgets('a failed newer lookup leaves the older answer usable', (
+    tester,
+  ) async {
+    await connect(tester);
+    await load(tester, ['p0']);
+    await load(tester, ['p0']);
+    lookups.last.completeError(TimeoutException('provider.get'));
+    await tester.idle();
+    lookups.first.complete(_providerInfo('p0', 1));
+    await tester.idle();
+    expect(published, [(1, 1)]);
+    expect(calls, ['p0', 'p0']);
+  });
 }

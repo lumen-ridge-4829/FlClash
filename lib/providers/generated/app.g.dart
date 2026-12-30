@@ -1009,7 +1009,7 @@ final class ProvidersProvider
   }
 }
 
-String _$providersHash() => r'8ae5b63f56e55a1e432b752c7d6b98d9f93d9e9f';
+String _$providersHash() => r'21118fe4f4484de80f5a19d47b0f7404b9cef638';
 
 abstract class _$Providers extends $Notifier<List<ExternalProvider>> {
   List<ExternalProvider> build();
