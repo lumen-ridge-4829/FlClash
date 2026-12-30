@@ -69,8 +69,89 @@ class _Entries {
 
   var changesFrom = 0;
   var changeCount = 0;
+  WeakReference<_ActiveIndex>? activeIndex;
   ({int dnsQueryId, int changeCount, List<int> ids})? resolved;
 }
+
+class _ActiveIndex {
+  final int changeCount;
+  final List<TrackerInfo> details;
+  final Int32List slots;
+  late final int tcpCount;
+
+  _ActiveIndex(_Entries entries, int count)
+    : changeCount = entries.changeCount,
+      details = List.filled(count, entries.activeTail!.info),
+      slots = Int32List(count) {
+    var tcp = 0;
+    var index = 0;
+    for (
+      var entry = entries.activeTail;
+      entry != null;
+      entry = entry.activePrev
+    ) {
+      details[index] = entry.info;
+      slots[index++] = entry.slot;
+      if (entry.info.metadata.network.toLowerCase() == 'tcp') tcp++;
+    }
+    tcpCount = tcp;
+  }
+}
+
+/// Only snapshots keep the index alive. Slots in the live log can be reused
+/// before a column tap asks for a row outside the visible prefix.
+final class FrozenConnections extends UnmodifiableListView<TrackerInfo> {
+  final _ActiveIndex _index;
+
+  FrozenConnections._(this._index, _Entries entries)
+    : super(_freeze(_index, entries));
+
+  Object get detailsKey => _index;
+
+  static Iterable<TrackerInfo> _freeze(_ActiveIndex index, _Entries entries) {
+    final upload = entries.upload.sublist(0, entries.slots);
+    final download = entries.download.sublist(0, entries.slots);
+    final uploadSpeed = entries.uploadSpeed.sublist(0, entries.slots);
+    final downloadSpeed = entries.downloadSpeed.sublist(0, entries.slots);
+    return Iterable.generate(index.slots.length, (i) {
+      final slot = index.slots[i];
+      return _withTraffic(
+        index.details[i],
+        upload[slot],
+        download[slot],
+        uploadSpeed[slot],
+        downloadSpeed[slot],
+      );
+    });
+  }
+}
+
+TrackerInfo _withTraffic(
+  TrackerInfo info,
+  int upload,
+  int download,
+  int uploadSpeed,
+  int downloadSpeed,
+) {
+  if (info.upload == upload &&
+      info.download == download &&
+      (info.uploadSpeed ?? _noSpeed) == uploadSpeed &&
+      (info.downloadSpeed ?? _noSpeed) == downloadSpeed) {
+    return info;
+  }
+  return info.copyWith(
+    upload: upload,
+    download: download,
+    uploadSpeed: uploadSpeed == _noSpeed ? null : uploadSpeed,
+    downloadSpeed: downloadSpeed == _noSpeed ? null : downloadSpeed,
+  );
+}
+
+typedef ActiveSnapshot = ({
+  List<TrackerInfo> active,
+  int tcpCount,
+  int udpCount,
+});
 
 /// The connections of this run in the order they opened: every open one, and
 /// the last [closedCapacity] that closed. A connection keeps its place when it
@@ -94,7 +175,7 @@ class ConnectionLog {
   int get length => _entries.byId.length;
 
   /// Active connections newest-first without materializing [list].
-  ({List<TrackerInfo> active, int tcpCount, int udpCount}) activeSnapshot() {
+  ActiveSnapshot activeSnapshot() {
     final out = <TrackerInfo>[];
     var tcp = 0;
     for (
@@ -109,6 +190,22 @@ class ConnectionLog {
       }
     }
     return (active: out, tcpCount: tcp, udpCount: out.length - tcp);
+  }
+
+  ActiveSnapshot activeTableSnapshot(int limit) {
+    final entries = _entries;
+    final count = activeCount;
+    if (count <= limit || entries.slots > 4 * count) return activeSnapshot();
+    var index = entries.activeIndex?.target;
+    if (index == null || index.changeCount != entries.changeCount) {
+      index = _ActiveIndex(entries, count);
+      entries.activeIndex = WeakReference(index);
+    }
+    return (
+      active: FrozenConnections._(index, entries),
+      tcpCount: index.tcpCount,
+      udpCount: count - index.tcpCount,
+    );
   }
 
   List<TrackerInfo> recentReversed(int limit) {
@@ -201,23 +298,15 @@ class ConnectionLog {
   TrackerInfo _infoOf(_Entry entry) {
     final entries = _entries;
     final slot = entry.slot;
-    final info = entry.info;
-    final upload = entries.upload[slot];
-    final download = entries.download[slot];
-    final uploadSpeed = entries.uploadSpeed[slot];
-    final downloadSpeed = entries.downloadSpeed[slot];
-    if (info.upload == upload &&
-        info.download == download &&
-        (info.uploadSpeed ?? _noSpeed) == uploadSpeed &&
-        (info.downloadSpeed ?? _noSpeed) == downloadSpeed) {
-      return info;
-    }
-    return entry.info = info.copyWith(
-      upload: upload,
-      download: download,
-      uploadSpeed: uploadSpeed == _noSpeed ? null : uploadSpeed,
-      downloadSpeed: downloadSpeed == _noSpeed ? null : downloadSpeed,
+    final info = _withTraffic(
+      entry.info,
+      entries.upload[slot],
+      entries.download[slot],
+      entries.uploadSpeed[slot],
+      entries.downloadSpeed[slot],
     );
+    if (!identical(info, entry.info)) entry.info = info;
+    return info;
   }
 
   ConnectionLog _next() =>
