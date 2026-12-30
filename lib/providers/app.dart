@@ -486,6 +486,8 @@ class DelayDataSource extends _$DelayDataSource with AutoDisposeNotifierMixin {
     for (final entry in state.entries) entry.key: {...entry.value},
   };
 
+  DelayMap get liveView => UnmodifiableMapView(_mutable);
+
   void setDelay(Delay delay) => setDelays([delay]);
 
   /// Publishes a live view, so a dependent that keeps the map must copy it.

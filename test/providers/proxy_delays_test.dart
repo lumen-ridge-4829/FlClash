@@ -112,6 +112,164 @@ void main() {
 
   DelayMap delays() => container.read(delayDataSourceProvider);
 
+  test('passive delay before a provider listing sorts the new node', () async {
+    await apply(_listing(['old']));
+    action.setDelays([_delay('old', 120)]);
+    expect(delays()[_url]?['old'], 120);
+
+    action.setDelays([_delay('new', 20)]);
+    await apply(_listing(['old', 'new']));
+
+    expect(
+      (
+        delays()[_url]?['new'],
+        container.read(groupsProvider).single.all.map((p) => p.name).join(','),
+      ),
+      (20, 'new,old'),
+    );
+  });
+
+  test(
+    'a delta uses the latest early delay per URL on its first sort',
+    () async {
+      await apply(_listing(['old']));
+      action.setDelays([_delay('new', 80), _delay('new', 90, _other)]);
+      action.setDelays([_delay('new', 20), _delay('peer', 40)]);
+      expect(delays(), isEmpty);
+      await apply(
+        ProxiesChanged(
+          ProxyDelta(
+            nodes: const [
+              NodeInfo(name: 'peer', type: 'ss'),
+              NodeInfo(name: 'new', type: 'ss'),
+            ],
+            groups: [
+              _group('Select', ['peer', 'new']),
+            ],
+          ),
+        ),
+      );
+      expect(delays(), {
+        _url: {'new': 20, 'peer': 40},
+        _other: {'new': 90},
+      });
+      final group = container.read(groupsProvider).single;
+      expect(group.all.map((p) => p.name), ['new', 'peer']);
+      expect(group.now, 'peer');
+    },
+  );
+
+  test('a result during decoding supersedes an earlier result', () async {
+    await apply(_listing(['old']));
+    action.setDelays([_delay('new', 20), _delay('new', 70, _other)]);
+    worker.apply(_listing(['new']));
+    action.setDelays([_delay('new', 5)]);
+    await action.updateGroups();
+    expect(delays(), {
+      _url: {'new': 5},
+      _other: {'new': 70},
+    });
+  });
+
+  test('a listing that excludes a name ends its early result', () async {
+    await apply(_listing(['old']));
+    action.setDelays([_delay('new', 20)]);
+    await apply(_listing(['old']));
+    await apply(_listing(['new']));
+    expect(delays(), isEmpty);
+  });
+
+  test('the early window evicts the oldest distinct URL and name', () async {
+    await apply(_listing(['old']));
+    action.setDelays([
+      for (var i = 0; i < 8192; i++) _delay('n$i', 20),
+      _delay('n0', 15),
+      _delay('n0', 30, _other),
+    ]);
+    expect(delays(), isEmpty);
+    await apply(_listing(['n0', 'n1', 'n2', 'n8191']));
+    expect(delays(), {
+      _url: {'n0': 15, 'n2': 20, 'n8191': 20},
+      _other: {'n0': 30},
+    });
+  });
+
+  testWidgets('early results expire even without a listing', (tester) async {
+    await tester.runAsync(() => apply(_listing(['old'])));
+    action.setDelays([_delay('gone', 25), _delay('new', 40)]);
+    await tester.pump(const Duration(milliseconds: 1500));
+    action.setDelays([_delay('new', 10)]);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.runAsync(() => apply(_listing(['gone', 'new'])));
+    expect(delays(), {
+      _url: {'new': 10},
+    });
+  });
+
+  for (final boundary in [
+    'setup',
+    'profile',
+    'disconnect',
+    'generation',
+    'feed',
+  ]) {
+    test(
+      'early results do not follow a reused name across $boundary',
+      () async {
+        final status = container.read(coreStatusProvider.notifier);
+        status.value = CoreStatus.connected;
+        container.listen(currentProfileIdProvider, (_, _) {});
+        var session = 1;
+        when(() => mocks.api.readySession).thenAnswer((_) => session);
+        await apply(_listing(['old']));
+        action.setDelays([_delay('new', 20)]);
+        switch (boundary) {
+          case 'setup':
+            await container.read(setupActionProvider.notifier).fullSetup();
+          case 'profile':
+            container.read(currentProfileIdProvider.notifier).value = 0;
+          case 'disconnect':
+            status.value = CoreStatus.disconnected;
+            status.value = CoreStatus.connected;
+          case 'generation':
+            session++;
+          case 'feed':
+            action.closeGroupsFeed();
+        }
+        await apply(_listing(['new']));
+        expect(delays(), isEmpty);
+        action.setDelays([_delay('new', 12)]);
+        expect(delays()[_url], {'new': 12});
+      },
+    );
+  }
+
+  for (final cancel in [false, true]) {
+    test(
+      'removed active reply never seeds a later listing, cancel=$cancel',
+      () async {
+        final reply = Completer<DelayResult>();
+        when(
+          () => mocks.api.testDelay(
+            'old',
+            url: _url,
+            timeout: any(named: 'timeout'),
+            abort: any(named: 'abort'),
+          ),
+        ).thenAnswer((_) => reply.future);
+        await apply(_listing(['old']));
+        final run = action.proxyDelayTest(const Proxy(name: 'old', type: 'ss'));
+        await apply(_listing(['new']));
+        if (cancel) action.cancelDelayTests();
+        reply.complete(const DelayResult(name: 'old', url: _url, value: 7));
+        await run;
+        await apply(_listing(['old', 'new']));
+        expect(container.read(pendingDelayTestsProvider), isEmpty);
+        expect(delays(), isEmpty);
+      },
+    );
+  }
+
   for (final step in [1, 10]) {
     test(
       '25 snapshots replacing one in $step keep only current nodes',

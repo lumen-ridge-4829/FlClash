@@ -21,11 +21,75 @@ class _DelayWindow {
   final Completer<void> cancelled = Completer<void>();
 }
 
+typedef _DelayScope = ({int? profile, int? session});
+
+// Health checks can beat the Core's 250 ms proxy.watch batch.
+class _EarlyDelays {
+  static const _lifetime = Duration(seconds: 2);
+  static const _capacity = 8192;
+  final _entries = <(String, String), ({Delay delay, DateTime until})>{};
+  _DelayScope? _scope;
+  Timer? _expiry;
+
+  bool get isEmpty => _entries.isEmpty;
+
+  void add(Delay delay, _DelayScope scope, DateTime until) {
+    if (_scope != scope) {
+      clear();
+      _scope = scope;
+    }
+    final key = (delay.url, delay.name);
+    _entries.remove(key);
+    if (_entries.length == _capacity) _entries.remove(_entries.keys.first);
+    _entries[key] = (delay: delay, until: until);
+    _expiry ??= Timer(_lifetime, _expire);
+  }
+
+  void _expire() {
+    final now = clock.now();
+    _entries.removeWhere((_, entry) => !entry.until.isAfter(now));
+    _expiry = _entries.isEmpty
+        ? null
+        : Timer(_entries.values.first.until.difference(now), _expire);
+  }
+
+  void forget(Delay delay) {
+    if (_entries.isEmpty) return;
+    _entries.remove((delay.url, delay.name));
+    if (_entries.isEmpty) clear();
+  }
+
+  List<Delay> take(_DelayScope scope, ProxyWorker worker) {
+    final now = clock.now();
+    final confirmed = [
+      if (scope == _scope)
+        for (final entry in _entries.values)
+          if (entry.until.isAfter(now) && worker.acceptsDelay(entry.delay.name))
+            entry.delay,
+    ];
+    clear();
+    return confirmed;
+  }
+
+  void clear() {
+    _expiry?.cancel();
+    _expiry = null;
+    _scope = null;
+    _entries.clear();
+  }
+}
+
 @Riverpod(keepAlive: true)
 class ProxiesAction extends _$ProxiesAction {
   CoreController get _core => ref.read(coreHandlerProvider);
 
   _DelayWindow? _delayWindow;
+  final _early = _EarlyDelays();
+
+  _DelayScope get _delayScope => (
+    profile: ref.read(currentProfileIdProvider),
+    session: _core.api.readySession,
+  );
 
   final Map<String, String> _pendingSelectedRollback = {};
 
@@ -41,7 +105,14 @@ class ProxiesAction extends _$ProxiesAction {
   @override
   void build() {
     final worker = ref.read(proxyWorkerProvider);
-    worker.onListing = _removeStaleDelays;
+    worker.onListing = () {
+      if (!_early.isEmpty) {
+        ref
+            .read(delayDataSourceProvider.notifier)
+            .setDelays(_early.take(_delayScope, worker));
+      }
+      _removeStaleDelays();
+    };
     ref.onDispose(() => worker.onListing = null);
     ref.onDispose(() => _delayWindow?.cancelled.complete());
     ref.onDispose(closeGroupsFeed);
@@ -53,6 +124,7 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   void cancelDelayTests() {
+    _early.clear();
     final window = _delayWindow;
     _delayWindow = null;
     window?.cancelled.complete();
@@ -63,11 +135,13 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   void openGroupsFeed() {
+    _early.clear();
     ref.read(proxyWorkerProvider).onFailed = _recoverGroupsFeed;
     _watchGroups();
   }
 
   void closeGroupsFeed() {
+    _early.clear();
     unawaited(_groupsFeed?.cancel());
     _groupsFeed = null;
     // A cancelled watch reports nothing more.
@@ -197,7 +271,7 @@ class ProxiesAction extends _$ProxiesAction {
         proxiesStyleSettingProvider.select((state) => state.sortType),
       );
       final DelayMap delayMap = sortType == ProxiesSortType.delay
-          ? ref.read(delayDataSourceProvider)
+          ? ref.read(delayDataSourceProvider.notifier).liveView
           : const {};
       final groups = await ref
           .read(proxyWorkerProvider)
@@ -258,9 +332,20 @@ class ProxiesAction extends _$ProxiesAction {
 
   void setDelays(Iterable<Delay> delays) {
     final worker = ref.read(proxyWorkerProvider);
+    late final scope = _delayScope;
+    late final until = clock.now().add(_EarlyDelays._lifetime);
     ref
         .read(delayDataSourceProvider.notifier)
-        .setDelays(delays.where((delay) => worker.acceptsDelay(delay.name)));
+        .setDelays(
+          delays.where((delay) {
+            if (worker.acceptsDelay(delay.name)) {
+              _early.forget(delay);
+              return true;
+            }
+            _early.add(delay, scope, until);
+            return false;
+          }),
+        );
   }
 
   Future<void> changeProxy({
@@ -533,8 +618,11 @@ class ProxiesAction extends _$ProxiesAction {
         timeout: timeout,
         abort: window.cancelled.future,
       );
-      if (!window.cancelled.isCompleted) {
-        setDelays([delayOf(result)]);
+      if (!window.cancelled.isCompleted &&
+          ref.read(proxyWorkerProvider).acceptsDelay(result.name)) {
+        final delay = delayOf(result);
+        _early.forget(delay);
+        ref.read(delayDataSourceProvider.notifier).setDelay(delay);
       }
     } catch (error) {
       if (window.cancelled.isCompleted) {
