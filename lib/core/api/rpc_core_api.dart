@@ -339,6 +339,10 @@ final class RpcCoreApi implements CoreApi {
   Future<Object?> ruleList() => _call('rule.list', (r) => _object(r));
 
   @override
+  Future<T> readRuleList<T>(T Function(JsonMap answer) read) =>
+      _read('rule.list', read);
+
+  @override
   Future<RuleSetInfoDto> inspectRuleSet(String name, {String? url}) => _call(
     'ruleSet.inspect',
     (r) => RuleSetInfoDto.fromJson(_object(r)),
@@ -590,17 +594,23 @@ final class RpcCoreApi implements CoreApi {
     Map<String, String> attachments = const {},
     String language = '',
     required T Function(JsonMap answer) read,
+  }) => _read(
+    'mitm.readModule',
+    read,
+    params: {
+      'text': text,
+      'arguments': arguments,
+      'attachments': attachments,
+      'language': language,
+    },
+  );
+
+  Future<T> _read<T>(
+    String method,
+    T Function(JsonMap answer) read, {
+    Object? params,
   }) async {
-    final mapped = await _call(
-      'mitm.readModule',
-      _carrying(read),
-      params: {
-        'text': text,
-        'arguments': arguments,
-        'attachments': attachments,
-        'language': language,
-      },
-    );
+    final mapped = await _call(method, _carrying(read), params: params);
     if (mapped.error case final error?) {
       return Future.error(error, mapped.stack);
     }

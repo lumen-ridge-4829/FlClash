@@ -61,6 +61,67 @@ void main() {
     expect(poll.samples.downloadAt(0), 10);
   });
 
+  test('a public poll leaves its placed input available to other readers', () {
+    final first = placed(_poll([_tracker(1)], TrackerSamples.empty, t0));
+    final previous = _poll(
+      [_tracker(1, upload: 600)],
+      first.samples,
+      at(1),
+    ).samples;
+    final saved = previous.samples.toList();
+    final next = _poll([_tracker(1, upload: 1000)], previous, at(2)).samples;
+    expect(next.uploadSpeedAt(0), 400);
+    expect(previous.samples, saved);
+    expect(previous.rankSpeeds, [300]);
+    final other = _poll([_tracker(1, upload: 1800)], previous, at(2));
+    expect(other.samples.uploadSpeedAt(0), 1200);
+    expect(other.samples.rankSpeeds, [750]);
+  });
+
+  test('owned samples validate the entire batch before writing any row', () {
+    final initial = [_tracker(1), _tracker(2)];
+    final samples = placed(_poll(initial, TrackerSamples.empty, t0)).samples;
+    final saved = samples.samples.toList();
+    final next = [_tracker(1, upload: 800), _tracker(2, download: 200)];
+    final slots = Int32List(2);
+    bool attempt(List<TrackerInfo> rows, Int64List hashes) =>
+        samples.tryResampleInPlace(rows, hashes, at(1), slots);
+
+    expect(attempt(next, Int64List(1)), isFalse);
+    expect(
+      attempt(
+        next,
+        Int64List.fromList(samples.details)..[1] = samples.details[1] + 1,
+      ),
+      isFalse,
+    );
+    expect(attempt([next.first, _tracker(3)], samples.details), isFalse);
+    for (final slot in [-1, 2]) {
+      samples.slots[1] = slot;
+      expect(attempt(next, samples.details), isFalse);
+    }
+    samples.slots[1] = 1;
+    slots[1]++;
+    expect(attempt(next, samples.details), isFalse);
+    expect(samples.samples, saved);
+    expect(samples.rankSpeeds, [0, 0]);
+
+    slots[1] = 0;
+    expect(attempt(next, samples.details), isTrue);
+    expect(samples.uploadSpeedAt(0), 800);
+    expect(samples.downloadSpeedAt(1), 200);
+    expect(samples.rankSpeeds, [400, 100]);
+    expect(
+      TrackerSamples.empty.tryResampleInPlace(
+        const [],
+        Int64List(0),
+        at(1),
+        slots,
+      ),
+      isFalse,
+    );
+  });
+
   test('derives speed from the delta over the elapsed time', () {
     final first = placed(_poll([_tracker(1)], TrackerSamples.empty, t0));
     final second = _poll(

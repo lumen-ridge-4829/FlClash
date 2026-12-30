@@ -57,6 +57,7 @@ class _Entries {
   var listedIn = Int32List(0);
   var polls = 0;
   var samples = TrackerSamples.empty;
+  var samplesHaveDistinctOpenSlots = false;
   final bySlot = <_Entry?>[];
   final freeSlots = <int>[];
   var slots = 0;
@@ -314,13 +315,28 @@ class ConnectionLog {
     final entries = _entries;
     final byId = entries.byId;
     final placed = byId.length;
-    final poll = pollTrackerInfos(
-      open,
-      entries.samples,
-      readAt,
-      generations: Int32List.sublistView(entries.generations, 0, entries.slots),
-      details: details,
+    final previous = entries.samples;
+    final generations = Int32List.sublistView(
+      entries.generations,
+      0,
+      entries.slots,
     );
+    final reused =
+        entries.samplesHaveDistinctOpenSlots &&
+        previous.tryResampleInPlace(open, details, readAt, generations);
+    final poll = reused
+        ? (
+            fresh: const <TrackerInfo>[],
+            freshAt: Int32List(0),
+            samples: previous,
+          )
+        : pollTrackerInfos(
+            open,
+            previous,
+            readAt,
+            generations: generations,
+            details: details,
+          );
     final samples = poll.samples;
     var changed = false;
     var late = false;
@@ -366,6 +382,7 @@ class ConnectionLog {
       }
     }
     entries.samples = samples;
+    entries.samplesHaveDistinctOpenSlots = listedOpen == samples.length;
     if (!changed) {
       return this;
     }

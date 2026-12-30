@@ -153,6 +153,15 @@ SelectedProxyState computeRealSelectedProxyState(
   );
 }
 
+({String proxyName, String testUrl}) resolveDelayKey(
+  SelectedProxyState state, {
+  String? testUrl,
+  required String fallbackUrl,
+}) => (
+  proxyName: state.proxyName,
+  testUrl: state.testUrl.takeFirstValid([testUrl, fallbackUrl]),
+);
+
 String delayTestKey(String testUrl, String proxyName) {
   return '$testUrl\u0000$proxyName';
 }

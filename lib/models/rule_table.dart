@@ -12,10 +12,7 @@ class RuleTable {
     final hashes = Int64List(rules.length);
     for (var index = 0; index < rules.length; index++) {
       final rule = rules[index] as Map;
-      hashes[index] = _hashOf(
-        rule['type'] as String,
-        rule['payload'] as String,
-      );
+      hashes[index] = hashOf(rule['type'] as String, rule['payload'] as String);
     }
     return RuleTable._(hashes);
   }
@@ -23,7 +20,7 @@ class RuleTable {
   factory RuleTable.of(Iterable<({String type, String payload})> rules) =>
       RuleTable._(
         Int64List.fromList([
-          for (final rule in rules) _hashOf(rule.type, rule.payload),
+          for (final rule in rules) hashOf(rule.type, rule.payload),
         ]),
       );
 
@@ -32,16 +29,16 @@ class RuleTable {
   bool holds(int index, {required String type, required String payload}) =>
       index >= 0 &&
       index < _hashes.length &&
-      _hashes[index] == _hashOf(type, payload);
+      _hashes[index] == hashOf(type, payload);
 
-  static int _hashOf(String type, String payload) {
+  static int hashOf(String type, String payload) {
     var hash = _fnvOffset;
-    for (final unit in type.codeUnits) {
-      hash = (hash ^ unit) * _fnvPrime;
+    for (var i = 0; i < type.length; i++) {
+      hash = (hash ^ type.codeUnitAt(i)) * _fnvPrime;
     }
     hash *= _fnvPrime;
-    for (final unit in payload.codeUnits) {
-      hash = (hash ^ unit) * _fnvPrime;
+    for (var i = 0; i < payload.length; i++) {
+      hash = (hash ^ payload.codeUnitAt(i)) * _fnvPrime;
     }
     return hash;
   }

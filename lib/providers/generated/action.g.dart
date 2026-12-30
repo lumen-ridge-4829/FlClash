@@ -507,7 +507,7 @@ final class ProxiesActionProvider
   }
 }
 
-String _$proxiesActionHash() => r'8d249aadb87ec26c787f7564168247fb47913acd';
+String _$proxiesActionHash() => r'edbbcf27c64311eb23843578d2ede6dac07f7031';
 
 abstract class _$ProxiesAction extends $Notifier<void> {
   void build();
@@ -716,7 +716,7 @@ final class ClashProvidersActionProvider
 }
 
 String _$clashProvidersActionHash() =>
-    r'cf499a8a19557ae65364dd701daf100b61a305da';
+    r'00673bdec97b85d5532a8314c88ee229be479e58';
 
 abstract class _$ClashProvidersAction extends $Notifier<void> {
   void build();

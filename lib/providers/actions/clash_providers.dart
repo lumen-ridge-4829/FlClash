@@ -1,5 +1,19 @@
 part of '../action.dart';
 
+final class RemoteProviderBatch {
+  late final _byPath = _load();
+
+  Future<Map<String, ClashProvider>> _load() async {
+    final paths = <String, ClashProvider>{};
+    for (final provider in await database.clashProvidersDao.query().get()) {
+      if (provider.isRemote) {
+        paths.putIfAbsent(await provider.path, () => provider);
+      }
+    }
+    return paths;
+  }
+}
+
 @Riverpod(keepAlive: true)
 class ClashProvidersAction extends _$ClashProvidersAction {
   @override
@@ -88,13 +102,18 @@ class ClashProvidersAction extends _$ClashProvidersAction {
   }
 
   /// A subscription's set can share the name, so match by path.
-  Future<ClashProvider?> remoteProviderOf(ExternalProvider external) async {
+  Future<ClashProvider?> remoteProviderOf(
+    ExternalProvider external, {
+    RemoteProviderBatch? batch,
+  }) async {
     final path = external.path;
     if (external.type != 'Rule' ||
         external.vehicleType != 'File' ||
-        path == null) {
+        path == null ||
+        path.isEmpty) {
       return null;
     }
+    if (batch != null) return (await batch._byPath)[path];
     for (final provider in await database.clashProvidersDao.query().get()) {
       if (provider.isRemote && await provider.path == path) {
         return provider;

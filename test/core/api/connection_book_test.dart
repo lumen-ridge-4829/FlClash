@@ -28,6 +28,26 @@ ConnectionInfo _info(
 });
 
 void main() {
+  test('each read owns a growable list and its aligned detail hashes', () {
+    final book = ConnectionBook();
+    final empty = book.read();
+    expect(empty.details, isEmpty);
+    final opened = book
+        .apply(ConnectionsReset(ConnectionSnapshot([_info(3), _info(1)])))
+        .opened;
+    empty.trackers.addAll(opened);
+    final first = book.read();
+    final second = book.read();
+    expect(first.trackers, [same(opened.first), same(opened.last)]);
+    expect(first.details, opened.map(trackerDetailHash));
+    first.trackers.add(opened.first);
+    first.details[0]++;
+    book.clear();
+    expect(second.trackers, opened);
+    expect(second.details, opened.map(trackerDetailHash));
+    expect(book.read().trackers, isEmpty);
+  });
+
   test('a snapshot opens every connection and a resync repeats none', () {
     final book = ConnectionBook();
     final first = book.apply(

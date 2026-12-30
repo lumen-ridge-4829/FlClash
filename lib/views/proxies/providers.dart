@@ -31,17 +31,30 @@ class ExternalProvidersSliver extends ConsumerStatefulWidget {
 class _ExternalProvidersSliverState
     extends ConsumerState<ExternalProvidersSliver> {
   bool _isUpdating = false;
+  RemoteProviderBatch? _probeBatch;
+
+  RemoteProviderBatch _batchForProbe() {
+    if (_probeBatch == null) {
+      scheduleMicrotask(() => _probeBatch = null);
+    }
+    return _probeBatch ??= RemoteProviderBatch();
+  }
 
   Future<void> _updateProviders() async {
     final appLocalizations = context.appLocalizations;
     final proxiesAction = ref.read(proxiesActionProvider.notifier);
+    final batch = RemoteProviderBatch();
     final List<UpdatingMessage> messages = [];
     setState(() => _isUpdating = true);
     try {
       await Future.wait(
         widget.providers.map((provider) async {
           try {
-            await proxiesAction.updateProvider(provider, showLoading: true);
+            await proxiesAction.updateProvider(
+              provider,
+              showLoading: true,
+              batch: batch,
+            );
           } catch (error) {
             messages.add(
               UpdatingMessage(
@@ -89,6 +102,7 @@ class _ExternalProvidersSliverState
               child: ProviderItem(
                 key: ValueKey(provider.name),
                 provider: provider,
+                batchForProbe: _batchForProbe,
               ),
             );
           },
@@ -100,8 +114,9 @@ class _ExternalProvidersSliverState
 
 class ProviderItem extends ConsumerStatefulWidget {
   final ExternalProvider provider;
+  final RemoteProviderBatch Function()? batchForProbe;
 
-  const ProviderItem({super.key, required this.provider});
+  const ProviderItem({super.key, required this.provider, this.batchForProbe});
 
   @override
   ConsumerState<ProviderItem> createState() => _ProviderItemState();
@@ -110,6 +125,7 @@ class ProviderItem extends ConsumerStatefulWidget {
 class _ProviderItemState extends ConsumerState<ProviderItem> {
   _ProviderFile _file = _ProviderFile.binary;
   bool _isAppRuleSet = false;
+  int _probeId = 0;
 
   ExternalProvider get provider => widget.provider;
 
@@ -131,13 +147,20 @@ class _ProviderItemState extends ConsumerState<ProviderItem> {
   }
 
   Future<void> _probeFile() async {
+    final probeId = ++_probeId;
     final clashProvidersAction = ref.read(
       clashProvidersActionProvider.notifier,
     );
-    final file = await _probeProviderFile(provider.path);
-    final isAppRuleSet =
-        await clashProvidersAction.remoteProviderOf(provider) != null;
-    if (!mounted || (file == _file && isAppRuleSet == _isAppRuleSet)) {
+    final fileProbe = _probeProviderFile(provider.path);
+    final ruleSet = await clashProvidersAction.remoteProviderOf(
+      provider,
+      batch: widget.batchForProbe?.call(),
+    );
+    final isAppRuleSet = ruleSet != null;
+    final file = await fileProbe;
+    if (!mounted ||
+        probeId != _probeId ||
+        (file == _file && isAppRuleSet == _isAppRuleSet)) {
       return;
     }
     setState(() {

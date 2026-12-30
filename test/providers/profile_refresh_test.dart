@@ -128,7 +128,8 @@ void main() {
     await Future.wait([automatic, single, batch]);
     expect(requests, ['1']);
     expect(setup.applies, 1);
-    verify(() => mocks.api.previewProfile(any(), document: true)).called(1);
+    verify(() => mocks.api.checkFile()).called(1);
+    verifyNever(() => mocks.api.previewProfile(any(), document: true));
     expect(container.read(updatingKeysProvider), isEmpty);
   });
 
