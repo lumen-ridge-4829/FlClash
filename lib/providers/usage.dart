@@ -160,6 +160,21 @@ class UsagePageCache {
     return next;
   }
 
+  bool? get cachedRecorded => _recorded;
+
+  bool matchesSnapshot(
+    int from,
+    int to,
+    List<UsageSum> bars,
+    List<UsageTop> tops,
+  ) {
+    final current = _ranges[(from, to)];
+    return _bars?.values == bars &&
+        current != null &&
+        current.length == tops.length &&
+        tops.every(current.containsValue);
+  }
+
   Stream<T> _watch<T extends Object>(
     T? Function() lookup,
     Future<T?> Function(UsageDatabase db, bool Function() current) read,

@@ -11,6 +11,7 @@ import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/navigation.dart';
 import 'package:fl_clash/views/usage/usage.dart';
+import 'package:fl_clash/views/usage/usage_detail.dart';
 import 'package:fl_clash/views/usage/usage_summary.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
@@ -164,12 +165,17 @@ void main() {
       expect(reads.selects, 7);
       expect(find.text('app5'), findsOneWidget);
       await _leave(tester);
-      await _showUsage(tester);
-      expect(find.text('app5'), findsOneWidget);
+      await tester.tap(_tab(AppGlyphs.dataUsage));
+      await tester.pump();
+      final leader = find.text('app5').hitTestable();
+      expect(leader, findsOneWidget);
       expect(summary().bars, bars);
       expect(reads.totals, (3, 3));
       expect(reads.charts, 1);
       expect(reads.selects, 7);
+      await tester.tap(leader);
+      await tester.pumpAndSettle();
+      expect(find.byType(UsageDetailSheet), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -181,13 +187,15 @@ void main() {
     await _open(tester);
     await _showUsage(tester);
     await _leave(tester);
-    await tester.runAsync(() => usageDatabase.ingest(2, [_sample(9)]));
-    await tester.pumpAndSettle();
+    for (var i = 6; i <= 10; i++) {
+      await tester.runAsync(() => usageDatabase.ingest(i, [_sample(i)]));
+      await tester.pumpAndSettle();
+    }
     expect(reads.totals, (3, 3));
     expect(reads.charts, 1);
     final afterWrite = reads.selects;
     await _showUsage(tester);
-    _expectPage(tester, leader: 9, count: 7, total: 724);
+    _expectPage(tester, leader: 10, count: 11, total: 1155);
     expect(reads.totals, (6, 6));
     expect(reads.charts, 2);
     expect(reads.selects - afterWrite, 7);
@@ -347,7 +355,7 @@ void main() {
       testWidgets(
         'sidebar preserves reading area on ${trackpad ? 'trackpad' : 'touch'} ${settled ? 'after scrolling' : 'during inertia'}',
         (tester) async {
-          await _seed(tester);
+          final reads = await _seed(tester);
           await _open(tester);
           final list = await _showUsage(tester);
           const start = Offset(610, 580);
@@ -370,13 +378,27 @@ void main() {
           expect(list.isScrollingNotifier.value, !settled);
           expect(before, greaterThan(viewport / 2));
           await _leave(tester);
-          final back = await _showUsage(tester);
+          var builds = 0;
+          final previous = debugOnRebuildDirtyWidget;
+          debugOnRebuildDirtyWidget = (element, _) {
+            if (element.widget is UsageRankRow) builds++;
+          };
+          addTearDown(() => debugOnRebuildDirtyWidget = previous);
+          await tester.tap(_tab(AppGlyphs.dataUsage));
+          await tester.pump();
+          final domain = find.text('d5.test').hitTestable();
+          expect(domain, findsOneWidget);
+          await tester.pumpAndSettle();
+          debugOnRebuildDirtyWidget = previous;
+          expect(builds, 0);
+          expect(reads.selects, 7);
+          final back = Scrollable.of(tester.element(domain)).position;
           expect(
             back.pixels,
             inInclusiveRange(back.minScrollExtent, back.maxScrollExtent),
           );
           expect(back.pixels, closeTo(before, viewport / 2));
-          expect(find.text('d5.test').hitTestable(), findsOneWidget);
+          expect(domain, findsOneWidget);
           await tester.pumpWidget(const SizedBox.shrink());
         },
       );

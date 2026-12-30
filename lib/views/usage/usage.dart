@@ -220,46 +220,72 @@ class _UsageViewState extends ConsumerState<UsageView>
     ];
   }
 
+  void _leave() {
+    _away = true;
+    if (_controller.hasClients && _controller.position.hasContentDimensions) {
+      final position = _controller.position;
+      _resumeOffset = position.pixels
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      final storage = position.context.storageContext;
+      PageStorage.maybeOf(storage)?.writeState(storage, _resumeOffset);
+      if (position.isScrollingNotifier.value) {
+        // A paused touch fling ignores the first tap after tickers resume.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _away && _controller.hasClients) {
+            _controller.jumpTo(_resumeOffset);
+          }
+        });
+      }
+    }
+    final previous = _cache;
+    final shown = _shown;
+    _cache = shown == null
+        ? null
+        : previous?.retain(shown.range, shown.from, shown.to);
+    previous?.dispose();
+  }
+
+  bool _canResume(_Shown last) =>
+      last.range == UsageRange(_period, _offset, _today) &&
+      last.selected == _selected &&
+      _cache?.matchesSnapshot(last.from, last.to, last.bars, last.tops) == true;
+
   @override
   Widget build(BuildContext context) {
-    if (!isPageActive || !ref.watch(appVisibleProvider)) {
-      if (_away) return const SizedBox.shrink();
-      _away = true;
-      if (_controller.hasClients && _controller.position.hasContentDimensions) {
-        final position = _controller.position;
-        _resumeOffset = position.pixels
-            .clamp(position.minScrollExtent, position.maxScrollExtent)
-            .toDouble();
-        final storage = position.context.storageContext;
-        PageStorage.maybeOf(storage)?.writeState(storage, _resumeOffset);
-      }
-      final previous = _cache;
-      final shown = _shown;
-      _cache = shown == null
-          ? null
-          : previous?.retain(shown.range, shown.from, shown.to);
-      previous?.dispose();
-      _shown = null;
-      return const SizedBox.shrink();
-    }
+    final visible = ref.watch(appVisibleProvider);
+    final active = isPageActive && visible;
+    if (!active && !_away) _leave();
     if (_away) {
-      _away = false;
-      final today = _currentDay();
-      if (_today != today) {
-        _today = today;
-        _selected = null;
-        _cache?.dispose();
-        _cache = null;
+      final last = _shown;
+      if (last != null && !_canResume(last)) _shown = null;
+      if (!visible || (!active && _shown == null)) {
+        return const SizedBox.shrink();
+      }
+      if (active) {
+        _away = false;
+        final today = _currentDay();
+        if (_today != today) {
+          _today = today;
+          _selected = null;
+          _shown = null;
+          _cache?.dispose();
+          _cache = null;
+        }
       }
     }
     final l = context.appLocalizations;
     final cache = _cache ??= UsagePageCache();
-    final shown = _read(cache);
+    final shown = active ? _read(cache) : _shown;
     final recording = ref.watch(
       appSettingProvider.select((state) => state.trafficStatistics),
     );
-    final history = recording ? null : ref.watch(usageRecordedProvider(cache));
-    final recorded = history == null || history.hasError ? true : history.value;
+    final history = recording || !active
+        ? null
+        : ref.watch(usageRecordedProvider(cache));
+    final recorded = recording || history?.hasError == true
+        ? true
+        : history?.value ?? cache.cachedRecorded;
     final loading = recorded == null || (recorded && shown == null);
     return Scaffold(
       title: l.trafficUsage,
