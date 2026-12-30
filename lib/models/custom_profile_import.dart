@@ -410,8 +410,10 @@ _importProxies(
     ...kept,
   };
   final used = <String>{};
-  String freeName(String name) =>
-      kept.contains(name) && used.add(name) ? name : freeProxyName(name, taken);
+  final nextSuffix = <String, int>{};
+  String freeName(String name) => kept.contains(name) && used.add(name)
+      ? name
+      : freeProxyName(name, taken, nextSuffix: nextSuffix);
   final names = <String, String>{};
   final added = <Map<String, dynamic>>[];
   final repeats = HashMap<List<Object?>, String>(
@@ -432,7 +434,7 @@ _importProxies(
     } else {
       imported =
           reservedCustomProxyNames.contains(name) || groupNames.contains(name)
-          ? freeProxyName(name, taken)
+          ? freeProxyName(name, taken, nextSuffix: nextSuffix)
           : freeName(name);
       repeats[[name, comparable]] = imported;
       added.add({...definition, 'name': imported});
