@@ -45,6 +45,44 @@ class ProxyGroupsDao extends DatabaseAccessor<Database>
     return stmt.map((item) => item.toProxyGroup());
   }
 
+  Future<bool> shouldReadApart(Iterable<int> profileIds) async {
+    const maxInlineGroups = 128;
+    const maxInlineBytes = 128 * 1024;
+    if (profileIds.length > _maxBoundValues) return true;
+    final rows = countAll();
+    final members = proxyGroups.proxies.cast<Uint8List>().length.sum();
+    final providers = proxyGroups.use.cast<Uint8List>().length.sum();
+    final options = proxyGroups.definition.cast<Uint8List>().length.sum();
+    final query = selectOnly(proxyGroups)
+      ..addColumns([rows, members, providers, options])
+      ..where(proxyGroups.profileId.isIn(profileIds));
+    final size = await query.getSingle();
+    final bytes =
+        (size.read(members) ?? 0) +
+        (size.read(providers) ?? 0) +
+        (size.read(options) ?? 0);
+    return size.read(rows)! > maxInlineGroups || bytes > maxInlineBytes;
+  }
+
+  Future<Map<int, List<ProxyGroup>>> queryForProfiles(
+    Iterable<int> profileIds,
+  ) async {
+    final groups = <int, List<ProxyGroup>>{};
+    for (final ids in profileIds.toSet().chunks(_maxBoundValues)) {
+      final stmt = proxyGroups.select()
+        ..where((t) => t.profileId.isIn(ids))
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.profileId),
+          (t) => OrderingTerm(expression: t.order, nulls: NullsOrder.last),
+          (t) => OrderingTerm.asc(t.id),
+        ]);
+      for (final row in await stmt.get()) {
+        (groups[row.profileId] ??= []).add(row.toProxyGroup());
+      }
+    }
+    return groups;
+  }
+
   Selectable<int> profileGroupsCount(int profileId) {
     final stmt = proxyGroups.select();
     stmt.where((row) => row.profileId.equals(profileId));
