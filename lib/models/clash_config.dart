@@ -2278,11 +2278,11 @@ Future<List<({int line, Rule rule})>> decodeRuleList(
   String content, {
   Iterable<Rule> previous = const [],
 }) async {
-  final unusedIds = <String, List<int>>{};
-  for (final rule in previous) {
-    unusedIds.putIfAbsent(rule.rawValue, () => []).add(rule.id);
+  final unused = <String, List<Rule>>{};
+  for (final rule in previous.toList().reversed) {
+    unused.putIfAbsent(rule.rawValue, () => []).add(rule);
   }
-  final decoded = await Isolate.run(() => _decodeRuleList(content, unusedIds));
+  final decoded = await Isolate.run(() => _decodeRuleList(content, unused));
   return [
     for (final entry in decoded)
       entry.rule.id == _unassignedId
@@ -2295,7 +2295,7 @@ const _unassignedId = -1;
 
 List<({int line, Rule rule})> _decodeRuleList(
   String content,
-  Map<String, List<int>> unusedIds,
+  Map<String, List<Rule>> unused,
 ) {
   return [
     for (final (index, line) in content.split('\n').indexed)
@@ -2303,7 +2303,7 @@ List<({int line, Rule rule})> _decodeRuleList(
           when text.isNotEmpty &&
               !text.startsWith('#') &&
               !_rulesHeader.hasMatch(text))
-        (line: index + 1, rule: _ruleAt(_ruleText(text), index + 1, unusedIds)),
+        (line: index + 1, rule: _ruleAt(_ruleText(text), index + 1, unused)),
   ];
 }
 
@@ -2327,14 +2327,14 @@ Object? _loadScalar(String text) {
   }
 }
 
-Rule _ruleAt(String value, int line, Map<String, List<int>> unusedIds) {
+Rule _ruleAt(String value, int line, Map<String, List<Rule>> unused) {
   final type = value.split(',').first.trim().toUpperCase();
   if (!RuleAction.values.any((action) => action.value == type)) {
     throw RuleLineException(line);
   }
   final rule = Rule.parse(value, id: _unassignedId);
-  final ids = unusedIds[rule.rawValue];
-  return ids == null || ids.isEmpty ? rule : rule.copyWith(id: ids.removeAt(0));
+  final matches = unused[rule.rawValue];
+  return matches == null || matches.isEmpty ? rule : matches.removeLast();
 }
 
 /// Mirrors mihomo's newIntRanges: `80`, `80-90`, and `/` or `,` between them.

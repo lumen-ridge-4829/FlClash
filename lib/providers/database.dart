@@ -687,16 +687,16 @@ class ProfileRules extends _$ProfileRules
       database.rulesDao.putRule(rule, profileId: profileId);
 
   void setAll(List<Rule> rules) {
-    final orders = indexing.generateNKeys(rules.length);
-    optimistic(
-      [
-        for (final (index, rule) in rules.indexed)
-          rule.copyWith(order: orders[index]),
-      ],
-      () => database.batch(
-        (b) => database.rulesDao.setProfileRulesWithBatch(profileId, b, rules),
-      ),
-    );
+    final dao = database.rulesDao;
+    final next = dao.previewProfileRules(profileId, value, rules);
+    optimistic(next, () async {
+      final saved = await dao.saveProfileRules(profileId, rules);
+      if (ref.mounted &&
+          identical(value, next) &&
+          !ruleListEquality.equals(next, saved)) {
+        value = saved;
+      }
+    });
   }
 }
 
