@@ -348,8 +348,7 @@ class FindController extends ChangeNotifier {
 
   void _showMatches({required bool scrollToMatch}) {
     _selectMatchAtCaret();
-    if (scrollToMatch) _scrollToCurrentMatch();
-    _updateHighlights();
+    _updateHighlights(scrollToMatch: scrollToMatch);
   }
 
   // Shows only the latest query's matches in the latest text, searching
@@ -383,16 +382,14 @@ class FindController extends ChangeNotifier {
   void next() {
     if (_matches.isEmpty) return;
     _currentMatchIndex = (_currentMatchIndex + 1) % matchCount;
-    _scrollToCurrentMatch();
-    _updateHighlights();
+    _updateHighlights(scrollToMatch: true);
   }
 
   /// Moves to the previous match.
   void previous() {
     if (_matches.isEmpty) return;
     _currentMatchIndex = (_currentMatchIndex - 1 + matchCount) % matchCount;
-    _scrollToCurrentMatch();
-    _updateHighlights();
+    _updateHighlights(scrollToMatch: true);
   }
 
   /// Replaces the currently selected match with the text in [replaceInputController].
@@ -475,11 +472,12 @@ class FindController extends ChangeNotifier {
     }
   }
 
-  void _updateHighlights() {
+  void _updateHighlights({bool scrollToMatch = false}) {
     _codeController.searchHighlights = _PackedHighlights(
       _matches,
       _currentMatchIndex,
     );
+    if (scrollToMatch) _scrollToCurrentMatch();
     notifyListeners();
   }
 }

@@ -1,26 +1,35 @@
 import 'dart:ui' as ui;
 
 import 'package:code_forge/code_forge.dart';
+import 'package:fl_clash/pages/editor_find_panel.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support.dart';
 
-String _profileWithLongGroup() {
-  // With 601 lines the last line falls between the initial height samples.
-  final names = [for (var i = 0; i < 149; i++) 'node$i'];
+final _names = [for (var i = 0; i < 149; i++) 'node$i'];
+final _earlierGroup = [
+  '  - name: select0',
+  '    type: select',
+  '    proxies: [${_names.join(', ')}]',
+];
+
+String _profileWithLongGroup([List<String> preceding = const []]) {
+  // The header keeps both long rows between the initial height samples.
   return [
+    if (preceding.isNotEmpty) '# nodes',
     'proxies:',
-    for (final name in names) ...[
+    for (final name in _names) ...[
       '  - name: $name',
       '    type: socks5',
       '    server: 1.1.1.1',
       '    port: 1080',
     ],
     'proxy-groups:',
+    ...preceding,
     '  - name: select1',
     '    type: select',
-    '    proxies: [${names.join(', ')}, DIRECT]',
+    '    proxies: [${_names.join(', ')}, DIRECT]',
   ].join('\n');
 }
 
@@ -29,8 +38,9 @@ void main() {
 
   Future<(CodeForgeController, FindController, ScrollController)> pumpFind(
     WidgetTester tester,
-    String text,
-  ) async {
+    String text, {
+    bool withPanel = false,
+  }) async {
     final controller = CodeForgeController()..text = text;
     addTearDown(controller.dispose);
     final finder = FindController(controller);
@@ -40,6 +50,9 @@ void main() {
       tester,
       controller,
       findController: finder,
+      finderBuilder: withPanel
+          ? (_, finder) => FindPanel(controller: finder, readOnly: false)
+          : null,
       lineWrap: true,
       scrollbarBuilder: (_, details, child) {
         vertical = details.controller;
@@ -50,15 +63,12 @@ void main() {
     return (controller, finder, vertical);
   }
 
-  testWidgets('the first search reveals a match on an unmeasured last line', (
-    tester,
-  ) async {
-    final text = _profileWithLongGroup();
+  Future<void> checkFirstMatch(WidgetTester tester, String text) async {
     final (controller, finder, vertical) = await pumpFind(tester, text);
     final initialMax = vertical.position.maxScrollExtent;
     finder.findInputController.text = 'DIRECT';
     await tester.pump();
-    await settle(tester, 20);
+    await settle(tester, 30);
     expect(finder.matchCount, 1);
     expect(controller.selection.extentOffset, text.indexOf('DIRECT'));
     expect(vertical.position.maxScrollExtent, greaterThan(initialMax));
@@ -82,7 +92,85 @@ void main() {
     for (final rect in matches) {
       expect(rect.top, inInclusiveRange(0, height - rect.height));
     }
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  }
+
+  testWidgets('the first search reveals a match on an unmeasured last line', (
+    tester,
+  ) async {
+    await checkFirstMatch(tester, _profileWithLongGroup());
   });
+
+  testWidgets('the first search settles after measuring two adjacent groups', (
+    tester,
+  ) async {
+    await checkFirstMatch(tester, _profileWithLongGroup(_earlierGroup));
+  });
+
+  testWidgets('a long comment above the group can move the first match', (
+    tester,
+  ) async {
+    await checkFirstMatch(
+      tester,
+      _profileWithLongGroup(['  # ${_names.join(', ')}']),
+    );
+  });
+
+  testWidgets('a scroll during measurement takes precedence over the match', (
+    tester,
+  ) async {
+    final (_, finder, vertical) = await pumpFind(
+      tester,
+      _profileWithLongGroup(_earlierGroup),
+    );
+    finder.find('DIRECT');
+    await tester.pump();
+    vertical.jumpTo(120);
+    await settle(tester, 12);
+    expect(vertical.offset, 120);
+  });
+
+  testWidgets('a search with no results cancels the pending correction', (
+    tester,
+  ) async {
+    final (_, finder, vertical) = await pumpFind(
+      tester,
+      _profileWithLongGroup(_earlierGroup),
+    );
+    finder.find('DIRECT');
+    final offset = vertical.offset;
+    finder.find('DIRECTLY');
+    await settle(tester, 12);
+    expect(finder.matchCount, 0);
+    expect(vertical.offset, offset);
+  });
+
+  for (final query in ['', 'DIRECTL']) {
+    testWidgets('changing DIRECT to "$query" stops the active search scroll', (
+      tester,
+    ) async {
+      final (_, finder, vertical) = await pumpFind(
+        tester,
+        _profileWithLongGroup(_earlierGroup),
+        withPanel: true,
+      );
+      await settle(tester);
+      final field = find.byType(EditableText);
+      final initialMax = vertical.position.maxScrollExtent;
+      await tester.enterText(field, 'DIRECT');
+      await settle(tester, 4);
+      expect(finder.matchCount, 1);
+      expect(vertical.position.isScrollingNotifier.value, isTrue);
+
+      final offset = vertical.offset;
+      expect(offset, greaterThan(initialMax));
+      await tester.enterText(field, query);
+      expect(finder.matchCount, 0);
+      await settle(tester, 12);
+      expect(vertical.offset, offset);
+      expect(vertical.position.isScrollingNotifier.value, isFalse);
+    });
+  }
 
   testWidgets('measuring a search target does not undo a later scroll', (
     tester,
