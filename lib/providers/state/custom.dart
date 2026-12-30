@@ -104,12 +104,37 @@ Duration? _noRetry(int retryCount, Object error) => null;
 
 const _definitionEquality = DeepCollectionEquality();
 
+class _ProxyVerdict {
+  String? message;
+}
+
+class CustomProxyVerdicts {
+  final _byDefinition = LinkedHashMap<Map<String, dynamic>, _ProxyVerdict>(
+    equals: _definitionEquality.equals,
+    hashCode: _definitionEquality.hash,
+  );
+  List<CustomProxy> _previous = const [];
+  List<_ProxyVerdict> _verdicts = const [];
+
+  List<_ProxyVerdict> _resolve(List<CustomProxy> proxies) {
+    final next = List<_ProxyVerdict>.generate(proxies.length, (i) {
+      final proxy = proxies[i];
+      if (i < _previous.length &&
+          identical(proxy, _previous[i]) &&
+          _verdicts[i].message != null) {
+        return _verdicts[i];
+      }
+      return _byDefinition.putIfAbsent(proxy.definition, _ProxyVerdict.new);
+    }, growable: false);
+    _previous = proxies;
+    _verdicts = next;
+    return next;
+  }
+}
+
 /// Lives with the list, as a verdict can rest on a file such as an ssh key.
 @riverpod
-Map<Map<String, dynamic>, String> customProxyVerdicts(Ref ref) => LinkedHashMap(
-  equals: _definitionEquality.equals,
-  hashCode: _definitionEquality.hash,
-);
+CustomProxyVerdicts customProxyVerdicts(Ref ref) => CustomProxyVerdicts();
 
 @Riverpod(retry: _noRetry)
 Future<Map<int, String>> customProxyCoreErrors(Ref ref) async {
@@ -120,27 +145,27 @@ Future<Map<int, String>> customProxyCoreErrors(Ref ref) async {
         ),
       )
       .value;
-  final verdicts = ref.watch(customProxyVerdictsProvider);
+  final verdicts = ref.watch(customProxyVerdictsProvider)._resolve(proxies);
   if (proxies.isEmpty) {
     return const {};
   }
   final unchecked = [
-    for (final proxy in proxies)
-      if (!verdicts.containsKey(proxy.definition)) proxy.definition,
+    for (var i = 0; i < proxies.length; i++)
+      if (verdicts[i].message == null) i,
   ];
   if (unchecked.isNotEmpty) {
-    final results = await ref
-        .read(coreHandlerProvider)
-        .validateProxies(unchecked);
-    for (final (index, definition) in unchecked.indexed) {
-      verdicts[definition] = results[index] ?? '';
+    final results = await ref.read(coreHandlerProvider).validateProxies([
+      for (final i in unchecked) proxies[i].definition,
+    ]);
+    // Equal definitions share a verdict, including across overlapping batches.
+    for (final (index, i) in unchecked.indexed) {
+      verdicts[i].message = results[index] ?? '';
     }
   }
   return {
-    for (final proxy in proxies)
-      if (verdicts[proxy.definition] case final message?
-          when message.isNotEmpty)
-        proxy.id: message,
+    for (var i = 0; i < proxies.length; i++)
+      if (verdicts[i].message case final message? when message.isNotEmpty)
+        proxies[i].id: message,
   };
 }
 

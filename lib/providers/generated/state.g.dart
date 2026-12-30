@@ -1726,11 +1726,11 @@ final customProxyVerdictsProvider = CustomProxyVerdictsProvider._();
 final class CustomProxyVerdictsProvider
     extends
         $FunctionalProvider<
-          Map<Map<String, dynamic>, String>,
-          Map<Map<String, dynamic>, String>,
-          Map<Map<String, dynamic>, String>
+          CustomProxyVerdicts,
+          CustomProxyVerdicts,
+          CustomProxyVerdicts
         >
-    with $Provider<Map<Map<String, dynamic>, String>> {
+    with $Provider<CustomProxyVerdicts> {
   /// Lives with the list, as a verdict can rest on a file such as an ssh key.
   CustomProxyVerdictsProvider._()
     : super(
@@ -1748,28 +1748,26 @@ final class CustomProxyVerdictsProvider
 
   @$internal
   @override
-  $ProviderElement<Map<Map<String, dynamic>, String>> $createElement(
+  $ProviderElement<CustomProxyVerdicts> $createElement(
     $ProviderPointer pointer,
   ) => $ProviderElement(pointer);
 
   @override
-  Map<Map<String, dynamic>, String> create(Ref ref) {
+  CustomProxyVerdicts create(Ref ref) {
     return customProxyVerdicts(ref);
   }
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(Map<Map<String, dynamic>, String> value) {
+  Override overrideWithValue(CustomProxyVerdicts value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<Map<Map<String, dynamic>, String>>(
-        value,
-      ),
+      providerOverride: $SyncValueProvider<CustomProxyVerdicts>(value),
     );
   }
 }
 
 String _$customProxyVerdictsHash() =>
-    r'786c59c6c38427fb043ef4cba2889e54d4cbca58';
+    r'de3e142fc216a33ed77fe969801fbb8f8d624b1d';
 
 @ProviderFor(customProxyCoreErrors)
 final customProxyCoreErrorsProvider = CustomProxyCoreErrorsProvider._();
@@ -1809,7 +1807,7 @@ final class CustomProxyCoreErrorsProvider
 }
 
 String _$customProxyCoreErrorsHash() =>
-    r'70fdfb0aa37db78a313d7f2e8a0bccccfee87b34';
+    r'767c9e1b92efc28f7de8bb2766dab1873df69476';
 
 @ProviderFor(customProxyListIssues)
 final customProxyListIssuesProvider = CustomProxyListIssuesProvider._();
