@@ -38,6 +38,9 @@ class Rules extends Table {
 }
 
 @DataClassName('RawDisabledRule')
+@TableIndex.sql(
+  'CREATE INDEX IF NOT EXISTS idx_disabled_rules_rule ON disabled_rules (rule_id)',
+)
 class DisabledRules extends Table {
   @override
   String get tableName => 'disabled_rules';
