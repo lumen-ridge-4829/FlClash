@@ -289,6 +289,7 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   void _onEvents(List<CoreEventDto> events) {
     List<Delay>? delays;
+    List<StateWrite>? selections;
     Set<ExternalProviderKey>? loaded;
     var resynced = false;
     for (final (index, event) in events.indexed) {
@@ -332,7 +333,30 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
         case ResourceUpdateEvent():
           break;
         case final StateChangedEvent event:
-          _writeState(_sync.take(event));
+          final writes = _sync.take(event);
+          if (events.length == 1) {
+            _writeState(writes);
+            break;
+          }
+          if (writes case [final SelectionWrite pick]) {
+            if (selections == null) {
+              selections = writes;
+            } else if (selections.length == 1) {
+              selections = [...selections, pick];
+            } else {
+              selections.add(pick);
+            }
+          } else if (writes.isNotEmpty) {
+            if (selections != null) _writeState(selections);
+            selections = null;
+            _writeState(writes);
+          }
+          if (selections != null &&
+              (index + 1 == events.length ||
+                  events[index + 1] is! StateChangedEvent)) {
+            _writeState(selections);
+            selections = null;
+          }
         case DialerLoopEvent(:final name):
           _onDialerLoop(name);
         case final ScriptNotificationEvent notice:
