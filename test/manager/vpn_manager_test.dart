@@ -214,6 +214,29 @@ void main() {
     await drainTimers(tester);
   });
 
+  testWidgets(
+    'bypass edits need no restart until the system proxy is enabled',
+    (tester) async {
+      updateVpn((s) => s.copyWith(systemProxy: false));
+      await pumpVpnManager(tester);
+      final requested = container.read(vpnOptionsProvider).requireValue;
+      startService(requested.copyWith(bypassDomain: const []));
+      await settle(tester);
+      expect(tip(), findsNothing);
+
+      container
+          .read(networkSettingProvider.notifier)
+          .update((s) => s.copyWith(bypassDomain: const ['edited.test']));
+      await settle(tester);
+      expect(tip(), findsNothing);
+
+      updateVpn((s) => s.copyWith(systemProxy: true));
+      await settle(tester);
+      expect(tip(), findsOneWidget);
+      await drainTimers(tester);
+    },
+  );
+
   testWidgets('changing back to what the service runs asks for nothing', (
     tester,
   ) async {
