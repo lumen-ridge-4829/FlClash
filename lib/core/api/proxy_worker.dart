@@ -27,16 +27,20 @@ class ProxyWorker {
   Set<String>? _names;
   Set<String> _testUrls = const {};
   bool _applying = false;
-  bool _prune = false;
-  int _updates = 0;
+  bool _listingPending = false;
 
   void Function()? onListing;
 
-  bool acceptsDelay(String name) {
-    if (_names?.contains(name) ?? true) return true;
-    if (_updates == 0) return false;
-    _prune = true;
-    return true;
+  bool acceptsDelay(String name) =>
+      _listingPending || (_names?.contains(name) ?? true);
+
+  bool _changesListing(ProxyUpdate update) {
+    final names = _names;
+    if (names == null || update is ProxiesReset) return true;
+    final delta = (update as ProxiesChanged).delta;
+    return delta.removed.isNotEmpty ||
+        delta.nodes.any((node) => !names.contains(node.name)) ||
+        delta.groups.any((group) => !names.contains(group.name));
   }
 
   void Function(Object error)? onFailed;
@@ -54,7 +58,7 @@ class ProxyWorker {
       }
       _needsReset = false;
     }
-    _updates++;
+    if (!_listingPending) _listingPending = _changesListing(update);
     _enqueue(update);
   }
 
@@ -95,8 +99,7 @@ class ProxyWorker {
   void _release() {
     _queued.clear();
     _applying = false;
-    _prune = false;
-    _updates = 0;
+    _listingPending = false;
     _names = null;
     _testUrls = const {};
     _published.clear();
@@ -129,7 +132,6 @@ class ProxyWorker {
       final message = _queued.removeFirst();
       if (message is ProxyUpdate) {
         _applying = true;
-        _prune |= message is ProxiesReset;
       }
       if (message is _BuildRequest && message.delayMap.isNotEmpty) {
         final urls = {
@@ -200,15 +202,13 @@ class ProxyWorker {
     }
     if (message is _Listing) {
       _applying = false;
-      _updates--;
       _testUrls = message.testUrls;
       if (message.names case final names?) {
-        _prune = true;
         _names = names.isEmpty ? null : names;
       }
-      if (_prune && _updates == 0) {
-        _prune = false;
-        if (_names != null) onListing?.call();
+      if (_listingPending) {
+        _listingPending = _queued.whereType<ProxyUpdate>().any(_changesListing);
+        if (!_listingPending && _names != null) onListing?.call();
       }
       _flush();
       return;
