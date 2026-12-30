@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -24,7 +23,7 @@ void main() {
     final offenders = <String>[];
 
     for (final entity in sourceEntities()) {
-      final path = p.relative(entity.path);
+      final path = posixRelative(entity.path);
       if (entity is! File || !path.endsWith('.dart') || _isGenerated(path)) {
         continue;
       }
@@ -32,7 +31,7 @@ void main() {
       final lines = entity.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
-        if (path != _typography && _textTheme.hasMatch(line)) {
+        if (_textTheme.hasMatch(line)) {
           offenders.add(
             '$path:${i + 1} — reads a Material TextTheme slot; use an '
             'AppTextStyle from $_typography.',

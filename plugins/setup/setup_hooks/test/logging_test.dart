@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
+import 'package:setup_hooks/src/error.dart';
 import 'package:setup_hooks/src/logging.dart';
+import 'package:setup_hooks/src/util.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -43,6 +45,41 @@ void main() {
 
     expect(File(first).readAsStringSync(), 'INFO: one\n');
     expect(File(second).readAsStringSync(), 'INFO: two\n');
+  });
+
+  test('a failed command logs both unterminated lines before close', () async {
+    final script = File(p.join(root.path, 'fail.dart'))
+      ..writeAsStringSync('''
+import 'dart:io';
+
+Future<void> main(List<String> args) async {
+  if (args.isEmpty) {
+    await Process.start(
+      Platform.resolvedExecutable,
+      [Platform.script.toFilePath(), 'writer'],
+      mode: ProcessStartMode.inheritStdio,
+    );
+    exit(23);
+  }
+  stdout.write('last output');
+  stderr.write('last diagnostic');
+}
+''');
+    final logPath = hookLogPath(root.path);
+    initLogging(logFile: logPath);
+    try {
+      await runCommandStream(Platform.resolvedExecutable, [script.path]);
+      fail('expected a command failure');
+    } on CommandFailedException catch (error) {
+      expect(error.exitCode, 23);
+    } finally {
+      closeLogging();
+    }
+
+    expect(
+      File(logPath).readAsLinesSync(),
+      containsAll(['INFO: last output', 'WARNING: last diagnostic']),
+    );
   });
 
   test('closeLogging without an open session is a no-op', () {

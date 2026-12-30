@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -9,11 +6,6 @@ final _reorderableList = RegExp(
   r'\b(?:ReorderableListView(?:\.\w+)?|ReorderableList|SliverReorderableList|'
   r'SliverPrismReorderableList|PrismReorderableListView)\(',
 );
-
-const _allowed = {'lib/views/dashboard/edit.dart'};
-
-int _lineOf(String source, int offset) =>
-    '\n'.allMatches(source.substring(0, offset)).length + 1;
 
 String _argumentsOf(String source, int open) {
   var depth = 0;
@@ -37,22 +29,14 @@ void main() {
     () {
       final offenders = <String>[];
 
-      for (final entity in sourceEntities()) {
-        if (entity is! File ||
-            !entity.path.endsWith('.dart') ||
-            entity.path.contains('/generated/')) {
-          continue;
-        }
-        final path = p.relative(entity.path);
-        if (_allowed.contains(path)) {
-          continue;
-        }
+      for (final entity in dartSources()) {
+        final path = posixRelative(entity.path);
         final source = entity.readAsStringSync();
         for (final match in _reorderableList.allMatches(source)) {
           final arguments = _argumentsOf(source, match.end - 1);
           if (!arguments.contains('commonProxyDecorator(')) {
             offenders.add(
-              '$path:${_lineOf(source, match.start)} — a lifted row without '
+              '$path:${lineOf(source, match.start)} — a lifted row without '
               'commonProxyDecorator keeps its place in the run, square edges '
               'and separator included.',
             );

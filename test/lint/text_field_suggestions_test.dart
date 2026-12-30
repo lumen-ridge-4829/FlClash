@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -17,22 +15,16 @@ void main() {
   test('only secret fields ask Android for a password keyboard', () {
     final offenders = <String>[];
 
-    for (final entity in sourceEntities()) {
-      if (entity is! File ||
-          !entity.path.endsWith('.dart') ||
-          entity.path.contains('/generated/') ||
-          _secretFields.contains(entity.path)) {
-        continue;
-      }
-      final lines = entity.readAsLinesSync();
-      for (var i = 0; i < lines.length; i++) {
-        if (_passwordInputType.hasMatch(lines[i])) {
-          offenders.add(
-            '${entity.path}:${i + 1} — ${lines[i].trim()} makes Android input '
-            'methods treat the field as a password, with no clipboard or '
-            'Chinese input; keep autocorrect: false alone.',
-          );
-        }
+    final files = dartSources().where(
+      (file) => !_secretFields.contains(posixRelative(file.path)),
+    );
+    for (final (path, number, line) in sourceLines(files)) {
+      if (_passwordInputType.hasMatch(line)) {
+        offenders.add(
+          '$path:$number — ${line.trim()} makes Android input '
+          'methods treat the field as a password, with no clipboard or '
+          'Chinese input; keep autocorrect: false alone.',
+        );
       }
     }
 

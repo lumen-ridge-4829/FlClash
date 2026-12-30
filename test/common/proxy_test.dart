@@ -50,6 +50,20 @@ ProxyState _state({required bool isStart}) {
 }
 
 void main() {
+  test('copy proxy environment assigns the mixed port in PowerShell', () {
+    expect(
+      proxyEnvCommand(7891, isWindows: true),
+      r'$env:all_proxy = "http://127.0.0.1:7891"',
+    );
+  });
+
+  test('copy proxy environment exports the mixed port on Unix', () {
+    expect(
+      proxyEnvCommand(7891, isWindows: false),
+      'export all_proxy=http://127.0.0.1:7891',
+    );
+  });
+
   test('applies changes in the order they come', () async {
     final proxy = _FakeProxy();
     final queue = SystemProxyQueue(proxy);
