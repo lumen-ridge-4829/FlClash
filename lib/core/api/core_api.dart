@@ -307,6 +307,8 @@ abstract interface class CoreApi {
 
   Future<Object?> ruleList();
 
+  Future<T> readRuleList<T>(T Function(JsonMap answer) read);
+
   Future<RuleSetInfoDto> inspectRuleSet(String name, {String? url});
 
   Future<void> updateGeo(String kind);
