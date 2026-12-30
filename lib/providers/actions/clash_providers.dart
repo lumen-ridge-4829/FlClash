@@ -199,9 +199,7 @@ class ClashProvidersAction extends _$ClashProvidersAction {
                     .ruleSets
                     .any(labels.contains) ??
                 false) ||
-            (await database.rulesDao.queryProfileRules(profileId).get()).any(
-              (rule) => rule.ruleSets.any(labels.contains),
-            ),
+            await database.rulesDao.profileUsesRuleSet(profileId, labels),
     };
   }
 
