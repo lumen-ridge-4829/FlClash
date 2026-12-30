@@ -57,6 +57,33 @@ final class TrackerSamples {
   int uploadSpeedAt(int index) => samples[index * _stride + _uploadSpeed];
 
   int downloadSpeedAt(int index) => samples[index * _stride + _downloadSpeed];
+
+  /// Only for a log's exclusively owned samples with distinct, placed IDs.
+  bool tryResampleInPlace(
+    List<TrackerInfo> open,
+    Int64List hashes,
+    DateTime now,
+    Int32List slotGenerations,
+  ) {
+    if (length == 0 || open.length != length || hashes.length != length) {
+      return false;
+    }
+    for (var i = 0; i < length; i++) {
+      final slot = slots[i];
+      if (ids[i] != open[i].id ||
+          details[i] != hashes[i] ||
+          slot < 0 ||
+          slot >= slotGenerations.length ||
+          generations[i] != slotGenerations[slot]) {
+        return false;
+      }
+    }
+    final micros = now.microsecondsSinceEpoch;
+    for (var i = 0; i < length; i++) {
+      _sample(open[i], this, i, micros, samples, rankSpeeds, i);
+    }
+    return true;
+  }
 }
 
 /// In full only what the last poll did not list or whose details moved.
@@ -93,14 +120,7 @@ ConnectionPoll pollTrackerInfos(
     final last = previousIndex[id];
     ids[index] = id;
     detailHashes[index] = detail;
-    rankSpeeds[index] = _sample(
-      trackerInfo,
-      previous,
-      last,
-      nowMicros,
-      samples,
-      index * _stride,
-    );
+    _sample(trackerInfo, previous, last, nowMicros, samples, rankSpeeds, index);
     final slot = last == null ? -1 : previous.slots[last];
     final placed =
         slot >= 0 &&
@@ -137,39 +157,44 @@ ConnectionPoll pollTrackerInfos(
   );
 }
 
-double _sample(
+void _sample(
   TrackerInfo trackerInfo,
   TrackerSamples previous,
   int? last,
   int nowMicros,
   Int64List samples,
-  int base,
+  Float64List rankSpeeds,
+  int index,
 ) {
+  final base = index * _stride;
   samples[base + _upload] = trackerInfo.upload;
   samples[base + _download] = trackerInfo.download;
   if (last == null) {
     samples[base + _baseUpload] = trackerInfo.upload;
     samples[base + _baseDownload] = trackerInfo.download;
     samples[base + _baseMicros] = nowMicros;
-    return 0;
+    rankSpeeds[index] = 0;
+    return;
   }
   final from = previous.samples;
   final lastBase = last * _stride;
   final elapsedMicros = nowMicros - from[lastBase + _baseMicros];
   if (elapsedMicros < _minSampleGapMicros) {
+    if (identical(samples, from)) return;
     samples.setRange(
       base + _uploadSpeed,
       base + _stride,
       from,
       lastBase + _uploadSpeed,
     );
-    return previous.rankSpeeds[last];
+    rankSpeeds[index] = previous.rankSpeeds[last];
+    return;
   }
+  final baseUpload = from[lastBase + _baseUpload];
+  final baseDownload = from[lastBase + _baseDownload];
   final seconds = elapsedMicros / Duration.microsecondsPerSecond;
-  final uploadSpeed =
-      max(0, trackerInfo.upload - from[lastBase + _baseUpload]) / seconds;
-  final downloadSpeed =
-      max(0, trackerInfo.download - from[lastBase + _baseDownload]) / seconds;
+  final uploadSpeed = max(0, trackerInfo.upload - baseUpload) / seconds;
+  final downloadSpeed = max(0, trackerInfo.download - baseDownload) / seconds;
   samples[base + _uploadSpeed] = uploadSpeed.round();
   samples[base + _downloadSpeed] = downloadSpeed.round();
   samples[base + _baseUpload] = trackerInfo.upload;
@@ -178,7 +203,7 @@ double _sample(
   final lastRank = previous.rankSpeeds[last];
   final rank =
       lastRank + (uploadSpeed + downloadSpeed - lastRank) * _rankSmoothing;
-  return rank < 1 ? 0 : rank;
+  rankSpeeds[index] = rank < 1 ? 0 : rank;
 }
 
 int trackerDetailHash(TrackerInfo trackerInfo) => trackerInfo
