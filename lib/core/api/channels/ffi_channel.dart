@@ -198,10 +198,17 @@ final class FfiFrameChannel implements SessionFrameChannel {
     if (live != null) {
       return Future.value(live);
     }
-    return events
-        .firstWhere((event) => event is ChannelConnected)
-        .then((event) => (event as ChannelConnected).generation)
-        .timeout(timeout);
+    final connected = Completer<int>.sync();
+    final subscription = events.listen(
+      (event) {
+        if (event is ChannelConnected) {
+          connected.complete(event.generation);
+        }
+      },
+      onError: connected.completeError,
+      onDone: () => connected.completeError(StateError('No element')),
+    );
+    return connected.future.timeout(timeout).whenComplete(subscription.cancel);
   }
 
   @override
