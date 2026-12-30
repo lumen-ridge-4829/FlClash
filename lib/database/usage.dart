@@ -7,7 +7,8 @@ import 'package:drift/native.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/models/usage_period.dart';
 import 'package:fl_clash/state.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueNotifier, visibleForTesting;
 import 'package:path/path.dart' show basename;
 
 part 'generated/usage.g.dart';
@@ -460,9 +461,11 @@ class UsageDatabase extends _$UsageDatabase {
   }
 }
 
-UsageDatabase _usageDatabase = UsageDatabase();
+final _usageDatabase = ValueNotifier<UsageDatabase?>(null);
 
-UsageDatabase get usageDatabase => _usageDatabase;
+Listenable get usageDatabaseChanges => _usageDatabase;
+
+UsageDatabase get usageDatabase => _usageDatabase.value ??= UsageDatabase();
 
 @visibleForTesting
-set usageDatabase(UsageDatabase value) => _usageDatabase = value;
+set usageDatabase(UsageDatabase value) => _usageDatabase.value = value;

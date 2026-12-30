@@ -6,6 +6,7 @@ import 'package:fl_clash/database/usage.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/usage_period.dart';
 import 'package:fl_clash/providers/action.dart';
+import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/providers/usage.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -62,6 +63,8 @@ class _UsageViewState extends ConsumerState<UsageView>
   var _today = _currentDay();
   int? _selected;
   _Shown? _shown;
+  UsageTopCache? _cache;
+  double _resumeOffset = 0;
 
   static DateTime _currentDay() {
     final now = DateTime.now();
@@ -98,6 +101,7 @@ class _UsageViewState extends ConsumerState<UsageView>
 
   @override
   void dispose() {
+    _cache?.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -111,7 +115,7 @@ class _UsageViewState extends ConsumerState<UsageView>
   }
 
   /// The last period read in full, so a switch never empties the page.
-  _Shown? _read() {
+  _Shown? _read(UsageTopCache cache) {
     final range = UsageRange(_period, _offset, _today);
     // An hour has only its total stored, so the rankings stay on its day.
     final day = _period == UsagePeriod.day || _selected == null
@@ -122,7 +126,7 @@ class _UsageViewState extends ConsumerState<UsageView>
     final bars = ref.watch(usageBarsProvider(range)).value;
     final tops = [
       for (final dimension in _dimensions)
-        ref.watch(usageTopProvider(dimension, from, to)),
+        ref.watch(usageTopProvider(dimension, from, to, cache)),
     ];
     if (bars != null && tops.every((top) => top.hasValue || top.hasError)) {
       _shown = (
@@ -216,8 +220,15 @@ class _UsageViewState extends ConsumerState<UsageView>
 
   @override
   Widget build(BuildContext context) {
+    if (!isPageActive || !ref.watch(appVisibleProvider)) {
+      if (_controller.hasClients) _resumeOffset = _controller.offset;
+      _cache?.dispose();
+      _cache = null;
+      _shown = null;
+      return const SizedBox.shrink();
+    }
     final l = context.appLocalizations;
-    final shown = _read();
+    final shown = _read(_cache ??= UsageTopCache());
     final recording = ref.watch(
       appSettingProvider.select((state) => state.trafficStatistics),
     );
@@ -253,7 +264,13 @@ class _UsageViewState extends ConsumerState<UsageView>
                 );
                 return ArrivalCacheExtentBuilder(
                   builder: (cacheExtent) => PrismListView(
+                    key: const PageStorageKey('usage'),
                     controller: _controller,
+                    // Start at section zero so estimates cannot clamp the saved offset.
+                    estimatedItemExtent: math.max(
+                      SliverPrismList.defaultEstimatedItemExtent,
+                      _resumeOffset,
+                    ),
                     scrollCacheExtent: cacheExtent,
                     itemCount: items.length,
                     itemBuilder: (_, index) => items[index],

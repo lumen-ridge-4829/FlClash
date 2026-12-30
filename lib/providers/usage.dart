@@ -56,12 +56,14 @@ String usageShownName(
 typedef UsageTop = ({List<UsageRank> rows, int count});
 
 /// [read] now and after every stored batch, one read at a time.
-Stream<T> _watched<T>(Future<T> Function() read) {
+Stream<T> _watched<T>(Future<T> Function() read, {Stream<void>? events}) {
   StreamSubscription<void>? updates;
   late final StreamController<void> changes;
   changes = StreamController<void>(
     onListen: () {
-      updates = usageDatabase.tableUpdates().listen((_) => changes.add(null));
+      updates = (events ?? usageDatabase.tableUpdates()).listen(
+        (_) => changes.add(null),
+      );
       changes.add(null);
     },
     onCancel: () {
@@ -92,20 +94,97 @@ Stream<List<UsageSum>> usageBars(Ref ref, UsageRange range) {
   });
 }
 
-@riverpod
-Stream<UsageTop> usageTop(Ref ref, UsageDimension dimension, int from, int to) {
-  return _watched(() async {
-    final rows = await usageDatabase.ranking(
-      dimension,
-      from,
-      to,
-      limit: _topCount,
+class UsageTopCache {
+  UsageTopCache() {
+    _bind();
+    usageDatabaseChanges.addListener(_bind);
+  }
+
+  static const _maxRanges = 3;
+  final _ranges = <(int, int), Map<UsageDimension, UsageTop>>{};
+  final _changes = StreamController<void>.broadcast();
+  StreamSubscription<void>? _updates;
+  int _generation = 0;
+
+  void _clear() {
+    _generation++;
+    _ranges.clear();
+  }
+
+  void _invalidate() {
+    _clear();
+    _changes.add(null);
+  }
+
+  void _bind() {
+    _invalidate();
+    unawaited(_updates?.cancel());
+    _updates = usageDatabase.tableUpdates().listen(
+      (_) => _invalidate(),
+      onDone: () {
+        _clear();
+        _updates = null;
+      },
     );
-    final count = rows.length < _topCount
-        ? rows.length
-        : await usageDatabase.nameCount(dimension, from, to);
-    return (rows: rows, count: count);
-  });
+  }
+
+  void dispose() {
+    _clear();
+    usageDatabaseChanges.removeListener(_bind);
+    unawaited(_updates?.cancel());
+    _updates = null;
+    unawaited(_changes.close());
+  }
+
+  Future<UsageTop?> _read(UsageDimension dimension, int from, int to) async {
+    if (_updates == null) return null;
+    final key = (from, to);
+    final range = _ranges.remove(key);
+    if (range != null) {
+      _ranges[key] = range;
+      final hit = range[dimension];
+      if (hit != null) return hit;
+    }
+
+    final generation = _generation;
+    final db = usageDatabase;
+    bool current() =>
+        _updates != null &&
+        generation == _generation &&
+        identical(db, usageDatabase);
+    try {
+      final rows = await db.ranking(dimension, from, to, limit: _topCount);
+      if (!current()) return null;
+      final count = rows.length < _topCount
+          ? rows.length
+          : await db.nameCount(dimension, from, to);
+      if (!current()) return null;
+      final top = (rows: List<UsageRank>.unmodifiable(rows), count: count);
+      if (dimension == UsageDimension.host) return top;
+      final values = _ranges.remove(key) ?? {};
+      values[dimension] = top;
+      _ranges[key] = values;
+      if (_ranges.length > _maxRanges) _ranges.remove(_ranges.keys.first);
+      return top;
+    } catch (_) {
+      if (current()) rethrow;
+      return null;
+    }
+  }
+}
+
+@riverpod
+Stream<UsageTop> usageTop(
+  Ref ref,
+  UsageDimension dimension,
+  int from,
+  int to,
+  UsageTopCache cache,
+) {
+  return _watched(
+    () => cache._read(dimension, from, to),
+    events: cache._changes.stream,
+  ).where((top) => top != null).cast<UsageTop>();
 }
 
 typedef UsageDetail = ({

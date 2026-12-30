@@ -179,7 +179,7 @@ final class UsageTopProvider
     with $FutureModifier<UsageTop>, $StreamProvider<UsageTop> {
   UsageTopProvider._({
     required UsageTopFamily super.from,
-    required (UsageDimension, int, int) super.argument,
+    required (UsageDimension, int, int, UsageTopCache) super.argument,
   }) : super(
          retry: null,
          name: r'usageTopProvider',
@@ -205,8 +205,8 @@ final class UsageTopProvider
 
   @override
   Stream<UsageTop> create(Ref ref) {
-    final argument = this.argument as (UsageDimension, int, int);
-    return usageTop(ref, argument.$1, argument.$2, argument.$3);
+    final argument = this.argument as (UsageDimension, int, int, UsageTopCache);
+    return usageTop(ref, argument.$1, argument.$2, argument.$3, argument.$4);
   }
 
   @override
@@ -220,13 +220,13 @@ final class UsageTopProvider
   }
 }
 
-String _$usageTopHash() => r'18d3f5158da1a33651c8123bb00fc5425bba7799';
+String _$usageTopHash() => r'862bd1156e6b6a0003e1b96b71050596293cd8e7';
 
 final class UsageTopFamily extends $Family
     with
         $FunctionalFamilyOverride<
           Stream<UsageTop>,
-          (UsageDimension, int, int)
+          (UsageDimension, int, int, UsageTopCache)
         > {
   UsageTopFamily._()
     : super(
@@ -237,8 +237,12 @@ final class UsageTopFamily extends $Family
         isAutoDispose: true,
       );
 
-  UsageTopProvider call(UsageDimension dimension, int from, int to) =>
-      UsageTopProvider._(argument: (dimension, from, to), from: this);
+  UsageTopProvider call(
+    UsageDimension dimension,
+    int from,
+    int to,
+    UsageTopCache cache,
+  ) => UsageTopProvider._(argument: (dimension, from, to, cache), from: this);
 
   @override
   String toString() => r'usageTopProvider';
