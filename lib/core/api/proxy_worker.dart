@@ -69,13 +69,20 @@ class ProxyWorker {
       return;
     }
     _closed = true;
-    _queued.clear();
-    _published.clear();
+    _release();
     for (final completer in _pending.values) {
       completer.complete(null);
     }
     _pending.clear();
-    _sendPort?.send(null);
+  }
+
+  void _release() {
+    _queued.clear();
+    _published.clear();
+    if (_sendPort case final port?) {
+      Isolate.current.removeOnExitListener(port);
+      port.send(null);
+    }
     _sendPort = null;
     _receivePort?.close();
     _receivePort = null;
@@ -122,13 +129,7 @@ class ProxyWorker {
 
   void _failWorker(Object error, StackTrace stackTrace) {
     _needsReset = true;
-    _queued.clear();
-    _published.clear();
-    _sendPort = null;
-    _receivePort?.close();
-    _receivePort = null;
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
+    _release();
     final pending = List<Completer<List<Group>?>>.of(_pending.values);
     _pending.clear();
     for (final completer in pending) {
@@ -142,6 +143,7 @@ class ProxyWorker {
       return;
     }
     if (message is SendPort) {
+      Isolate.current.addOnExitListener(message);
       _sendPort = message;
       for (final item in _queued) {
         message.send(item);
@@ -253,9 +255,12 @@ typedef _WorkerError = ({Object error, StackTrace stackTrace});
 
 void _workerMain(SendPort replyPort) {
   final commands = ReceivePort();
+  // The parent may exit before it receives the port and installs its listener.
+  final handshake = Timer(const Duration(seconds: 5), commands.close);
   replyPort.send(commands.sendPort);
   final state = _ProxyWorkerState();
   commands.listen((message) {
+    handshake.cancel();
     if (message == null) {
       commands.close();
       return;
