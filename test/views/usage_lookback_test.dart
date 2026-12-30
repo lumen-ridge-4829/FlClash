@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:drift/drift.dart' show ApplyInterceptor;
 import 'package:drift/native.dart';
 import 'package:fl_clash/common/app_ports.dart';
@@ -25,8 +26,8 @@ class _NoCollection extends UsageAction {
   Future<void> collect() async {}
 }
 
-UsageSample _sample(int i) {
-  final now = DateTime.now();
+UsageSample _sample(int i, {DateTime? slot}) {
+  final now = slot ?? clock.now();
   return UsageSample(
     slot: DateTime(now.year, now.month, now.day, 12),
     app: 'app$i',
@@ -48,14 +49,13 @@ Future<UsageReads> _seed(WidgetTester tester) async {
   await tester.runAsync(
     () => db.ingest(1, [for (var i = 0; i < 6; i++) _sample(i)]),
   );
+  reads.selects = 0;
   return reads;
 }
 
 Future<void> _open(WidgetTester tester) async {
   const size = Size(820, 720);
-  tester.view.physicalSize = size;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
+  setTestView(tester, size);
   navigationPort = navigation;
   addTearDown(() => navigationPort = null);
   final container = ProviderContainer(
@@ -97,23 +97,175 @@ Finder _tab(Glyph glyph) => find.descendant(
   matching: find.byGlyph(glyph),
 );
 
+Future<void> _leave(WidgetTester tester) async {
+  await tester.tap(_tab(AppGlyphs.dashboard));
+  await tester.pumpAndSettle();
+  expect(find.text('Home'), findsOneWidget);
+}
+
 Future<ScrollPosition> _showUsage(WidgetTester tester) async {
+  await _returnToUsage(tester);
+  return Scrollable.of(
+    tester.element(find.byType(UsageRankRow).first),
+  ).position;
+}
+
+Future<void> _returnToUsage(WidgetTester tester) async {
   await tester.tap(_tab(AppGlyphs.dataUsage));
   for (var turn = 0; turn < 100; turn++) {
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 16));
-    if (find.byType(UsageRankRow).evaluate().isNotEmpty) {
+    if (find.byType(UsageSummary).evaluate().isNotEmpty ||
+        find.byType(UsageRankRow).evaluate().isNotEmpty) {
       await tester.pumpAndSettle();
-      return Scrollable.of(
-        tester.element(find.byType(UsageRankRow).first),
-      ).position;
+      return;
     }
   }
   fail('Missing usage rankings');
 }
 
+int _total(WidgetTester tester) => tester
+    .widget<UsageSummary>(find.byType(UsageSummary))
+    .bars
+    .fold(0, (total, bar) => total + bar.total);
+
+void _expectPage(
+  WidgetTester tester, {
+  required int leader,
+  required int count,
+  required int total,
+}) {
+  expect(
+    tester.widget<UsageRankRow>(find.byType(UsageRankRow).first).rank.name,
+    'app$leader',
+  );
+  expect(
+    find.descendant(
+      of: find.widgetWithText(DecorationListItem, 'All apps'),
+      matching: find.text('$count'),
+    ),
+    findsOneWidget,
+  );
+  expect(_total(tester), total);
+}
+
 void main() {
-  testWidgets('rankings are reused only while the usage page stays active', (
+  testWidgets(
+    'an unchanged sidebar return keeps the same rankings and chart without reads',
+    (tester) async {
+      final reads = await _seed(tester);
+      await _open(tester);
+      await _showUsage(tester);
+      UsageSummary summary() =>
+          tester.widget<UsageSummary>(find.byType(UsageSummary));
+      final bars = summary().bars;
+      expect(reads.totals, (3, 3));
+      expect(reads.charts, 1);
+      expect(reads.selects, 7);
+      expect(find.text('app5'), findsOneWidget);
+      await _leave(tester);
+      await _showUsage(tester);
+      expect(find.text('app5'), findsOneWidget);
+      expect(summary().bars, bars);
+      expect(reads.totals, (3, 3));
+      expect(reads.charts, 1);
+      expect(reads.selects, 7);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('hidden writes refresh rankings, counts and bars on return', (
+    tester,
+  ) async {
+    final reads = await _seed(tester);
+    await _open(tester);
+    await _showUsage(tester);
+    await _leave(tester);
+    await tester.runAsync(() => usageDatabase.ingest(2, [_sample(9)]));
+    await tester.pumpAndSettle();
+    expect(reads.totals, (3, 3));
+    expect(reads.charts, 1);
+    final afterWrite = reads.selects;
+    await _showUsage(tester);
+    _expectPage(tester, leader: 9, count: 7, total: 724);
+    expect(reads.totals, (6, 6));
+    expect(reads.charts, 2);
+    expect(reads.selects - afterWrite, 7);
+
+    await _leave(tester);
+    await tester.runAsync(
+      () => usageDatabase.transaction(() async {
+        await usageDatabase.delete(usageDatabase.usageRecords).go();
+        await usageDatabase.delete(usageDatabase.usageHours).go();
+        await usageDatabase.delete(usageDatabase.usageMarks).go();
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(reads.selects - afterWrite, 7);
+    await _returnToUsage(tester);
+    expect(find.byType(UsageRankRow), findsNothing);
+    expect(_total(tester), 0);
+    expect(reads.totals, (9, 6));
+    expect(reads.charts, 3);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'a replacement database invalidates a hidden page and its chart',
+    (tester) async {
+      final reads = await _seed(tester);
+      await _open(tester);
+      await _showUsage(tester);
+      await _leave(tester);
+      final nextReads = UsageReads();
+      final next = UsageDatabase(
+        NativeDatabase.memory().interceptWith(nextReads),
+      );
+      addTearDown(next.close);
+      await tester.runAsync(
+        () => next.ingest(1, [for (var i = 10; i < 18; i++) _sample(i)]),
+      );
+      nextReads.selects = 0;
+      usageDatabase = next;
+      await tester.pumpAndSettle();
+      expect(reads.selects, 7);
+      expect(nextReads.selects, 0);
+      await _showUsage(tester);
+      _expectPage(tester, leader: 17, count: 8, total: 908);
+      expect(nextReads.totals, (3, 3));
+      expect(nextReads.charts, 1);
+      expect(nextReads.selects, 7);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'a new day is selected before the first ranking appears on return',
+    (tester) async {
+      var today = DateTime(2026, 11, 16, 12);
+      await withClock(Clock(() => today), () async {
+        final reads = await _seed(tester);
+        final tomorrow = DateTime(2026, 11, 17, 12);
+        await tester.runAsync(
+          () => usageDatabase.ingest(2, [
+            for (var i = 10; i < 18; i++) _sample(i, slot: tomorrow),
+          ]),
+        );
+        await _open(tester);
+        await _showUsage(tester);
+        _expectPage(tester, leader: 5, count: 6, total: 615);
+        await _leave(tester);
+        today = tomorrow;
+        final previous = reads.selects;
+        await _showUsage(tester);
+        _expectPage(tester, leader: 17, count: 8, total: 908);
+        expect(reads.selects - previous, 7);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
+  testWidgets('only the current range can survive hiding the usage page', (
     tester,
   ) async {
     final reads = await _seed(tester);
@@ -169,10 +321,17 @@ void main() {
     await tester.pump();
     visible.value = true;
     await waitFor(UsagePeriod.day, 'app5');
-    expect(reads.totals, (9, 9));
+    expect(reads.totals, (6, 6));
     await tester.pumpAndSettle();
     expect(offset(), scrolled);
 
+    await tester.dragFrom(const Offset(20, 120), const Offset(0, 520));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Month'));
+    await waitFor(UsagePeriod.month, 'app5');
+    expect(reads.totals, (9, 9));
+    await tester.tap(find.text('Day'));
+    await waitFor(UsagePeriod.day, 'app5');
     visible.value = null;
     await tester.pump();
     await tester.pump();
@@ -210,9 +369,7 @@ void main() {
           final viewport = list.viewportDimension;
           expect(list.isScrollingNotifier.value, !settled);
           expect(before, greaterThan(viewport / 2));
-          await tester.tap(_tab(AppGlyphs.dashboard));
-          await tester.pumpAndSettle();
-          expect(find.text('Home'), findsOneWidget);
+          await _leave(tester);
           final back = await _showUsage(tester);
           expect(
             back.pixels,

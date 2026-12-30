@@ -104,7 +104,7 @@ final class UsageBarsProvider
   /// One sum for each bar of [range].
   UsageBarsProvider._({
     required UsageBarsFamily super.from,
-    required UsageRange super.argument,
+    required (UsageRange, UsagePageCache) super.argument,
   }) : super(
          retry: null,
          name: r'usageBarsProvider',
@@ -120,7 +120,7 @@ final class UsageBarsProvider
   String toString() {
     return r'usageBarsProvider'
         ''
-        '($argument)';
+        '$argument';
   }
 
   @$internal
@@ -131,8 +131,8 @@ final class UsageBarsProvider
 
   @override
   Stream<List<UsageSum>> create(Ref ref) {
-    final argument = this.argument as UsageRange;
-    return usageBars(ref, argument);
+    final argument = this.argument as (UsageRange, UsagePageCache);
+    return usageBars(ref, argument.$1, argument.$2);
   }
 
   @override
@@ -146,12 +146,16 @@ final class UsageBarsProvider
   }
 }
 
-String _$usageBarsHash() => r'819839d369aecbca4d1e6d4c884314f11b20297f';
+String _$usageBarsHash() => r'446e12438d915dfcd3fe1a329ec3932f3a70ab21';
 
 /// One sum for each bar of [range].
 
 final class UsageBarsFamily extends $Family
-    with $FunctionalFamilyOverride<Stream<List<UsageSum>>, UsageRange> {
+    with
+        $FunctionalFamilyOverride<
+          Stream<List<UsageSum>>,
+          (UsageRange, UsagePageCache)
+        > {
   UsageBarsFamily._()
     : super(
         retry: null,
@@ -163,8 +167,8 @@ final class UsageBarsFamily extends $Family
 
   /// One sum for each bar of [range].
 
-  UsageBarsProvider call(UsageRange range) =>
-      UsageBarsProvider._(argument: range, from: this);
+  UsageBarsProvider call(UsageRange range, UsagePageCache cache) =>
+      UsageBarsProvider._(argument: (range, cache), from: this);
 
   @override
   String toString() => r'usageBarsProvider';
@@ -179,7 +183,7 @@ final class UsageTopProvider
     with $FutureModifier<UsageTop>, $StreamProvider<UsageTop> {
   UsageTopProvider._({
     required UsageTopFamily super.from,
-    required (UsageDimension, int, int, UsageTopCache) super.argument,
+    required (UsageDimension, int, int, UsagePageCache) super.argument,
   }) : super(
          retry: null,
          name: r'usageTopProvider',
@@ -205,7 +209,8 @@ final class UsageTopProvider
 
   @override
   Stream<UsageTop> create(Ref ref) {
-    final argument = this.argument as (UsageDimension, int, int, UsageTopCache);
+    final argument =
+        this.argument as (UsageDimension, int, int, UsagePageCache);
     return usageTop(ref, argument.$1, argument.$2, argument.$3, argument.$4);
   }
 
@@ -220,13 +225,13 @@ final class UsageTopProvider
   }
 }
 
-String _$usageTopHash() => r'862bd1156e6b6a0003e1b96b71050596293cd8e7';
+String _$usageTopHash() => r'01942bba245dc3acc1a317ef3b9542e99bb8f818';
 
 final class UsageTopFamily extends $Family
     with
         $FunctionalFamilyOverride<
           Stream<UsageTop>,
-          (UsageDimension, int, int, UsageTopCache)
+          (UsageDimension, int, int, UsagePageCache)
         > {
   UsageTopFamily._()
     : super(
@@ -241,7 +246,7 @@ final class UsageTopFamily extends $Family
     UsageDimension dimension,
     int from,
     int to,
-    UsageTopCache cache,
+    UsagePageCache cache,
   ) => UsageTopProvider._(argument: (dimension, from, to, cache), from: this);
 
   @override
@@ -665,24 +670,31 @@ final class UsageRecentProvider
 String _$usageRecentHash() => r'230776eea8f0658f6fcd343a2b6e32dfefd322bb';
 
 @ProviderFor(usageRecorded)
-final usageRecordedProvider = UsageRecordedProvider._();
+final usageRecordedProvider = UsageRecordedFamily._();
 
 final class UsageRecordedProvider
     extends $FunctionalProvider<AsyncValue<bool>, bool, Stream<bool>>
     with $FutureModifier<bool>, $StreamProvider<bool> {
-  UsageRecordedProvider._()
-    : super(
-        from: null,
-        argument: null,
-        retry: null,
-        name: r'usageRecordedProvider',
-        isAutoDispose: true,
-        dependencies: null,
-        $allTransitiveDependencies: null,
-      );
+  UsageRecordedProvider._({
+    required UsageRecordedFamily super.from,
+    required UsagePageCache super.argument,
+  }) : super(
+         retry: null,
+         name: r'usageRecordedProvider',
+         isAutoDispose: true,
+         dependencies: null,
+         $allTransitiveDependencies: null,
+       );
 
   @override
   String debugGetCreateSourceHash() => _$usageRecordedHash();
+
+  @override
+  String toString() {
+    return r'usageRecordedProvider'
+        ''
+        '($argument)';
+  }
 
   @$internal
   @override
@@ -691,8 +703,37 @@ final class UsageRecordedProvider
 
   @override
   Stream<bool> create(Ref ref) {
-    return usageRecorded(ref);
+    final argument = this.argument as UsagePageCache;
+    return usageRecorded(ref, argument);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is UsageRecordedProvider && other.argument == argument;
+  }
+
+  @override
+  int get hashCode {
+    return argument.hashCode;
   }
 }
 
-String _$usageRecordedHash() => r'3296ad19de461b2c4fdabab21a063b66a258f3c9';
+String _$usageRecordedHash() => r'923ed50f3a3998e00cbda878ced38a98bb192928';
+
+final class UsageRecordedFamily extends $Family
+    with $FunctionalFamilyOverride<Stream<bool>, UsagePageCache> {
+  UsageRecordedFamily._()
+    : super(
+        retry: null,
+        name: r'usageRecordedProvider',
+        dependencies: null,
+        $allTransitiveDependencies: null,
+        isAutoDispose: true,
+      );
+
+  UsageRecordedProvider call(UsagePageCache cache) =>
+      UsageRecordedProvider._(argument: cache, from: this);
+
+  @override
+  String toString() => r'usageRecordedProvider';
+}

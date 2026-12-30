@@ -32,6 +32,16 @@ class _Database extends UsageDatabase {
     : super(NativeDatabase.memory().interceptWith(reads));
 
   Future<void> Function()? afterCount;
+  Future<void> Function()? afterHours;
+
+  @override
+  Future<Map<int, UsageSum>> hours(int day) async {
+    final result = await super.hours(day);
+    final action = afterHours;
+    afterHours = null;
+    await action?.call();
+    return result;
+  }
 
   (Future<void>, void Function()) holdCount() {
     final captured = Completer<void>();
@@ -55,7 +65,7 @@ class _Database extends UsageDatabase {
 
 void main() {
   late _Database db;
-  late UsageTopCache cache;
+  late UsagePageCache cache;
   late UsageReads reads;
 
   setUp(() async {
@@ -68,7 +78,7 @@ void main() {
       _sample(7, day: 26),
       for (var i = 1; i <= 6; i++) _sample(i),
     ]);
-    cache = UsageTopCache();
+    cache = UsagePageCache();
     addTearDown(cache.dispose);
   });
 
@@ -204,7 +214,7 @@ void main() {
     final (captured, release) = db.holdCount();
     final container = ProviderContainer();
     addTearDown(container.dispose);
-    final closing = UsageTopCache();
+    final closing = UsagePageCache();
     final top = usageTopProvider(_app, _day, _day, closing);
     final delivered = <UsageTop>[];
     container.listen(top, (_, next) {
@@ -257,6 +267,55 @@ void main() {
       expect((await load(_month)).first.rows.first.name, 'app101');
     },
   );
+
+  test(
+    'a late chart cannot replace a new page after leaving during a read',
+    () async {
+      final range = UsageRange(UsagePeriod.day, 0, DateTime(2026, 11, 30));
+      final closing = UsagePageCache();
+      final captured = Completer<void>();
+      final release = Completer<void>();
+      db.afterHours = () {
+        captured.complete();
+        return release.future;
+      };
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final delivered = <List<UsageSum>>[];
+      container.listen(usageBarsProvider(range, closing), (_, next) {
+        if (next.hasValue) delivered.add(next.requireValue);
+      });
+      await captured.future;
+      final retained = closing.retain(range, _day, _day);
+      addTearDown(retained.dispose);
+      closing.dispose();
+      await db.ingest(2, [_sample(9)]);
+      final current = usageBarsProvider(range, retained);
+      container.listen(current, (_, _) {});
+      expect((await container.read(current.future))[12].total, 90);
+      release.complete();
+      await pumpEventQueue();
+      expect(delivered, isEmpty);
+      expect((await container.refresh(current.future))[12].total, 90);
+      expect(reads.charts, 2);
+    },
+  );
+
+  test('a failed chart is read again on return', () async {
+    final range = UsageRange(UsagePeriod.day, 0, DateTime(2026, 11, 30));
+    db.afterHours = () async => throw StateError('hours unavailable');
+    final container = ProviderContainer(retry: (_, _) => null);
+    addTearDown(container.dispose);
+    final first = usageBarsProvider(range, cache);
+    container.listen(first, (_, _) {});
+    await expectLater(container.read(first.future), throwsStateError);
+    final retry = cache.retain(range, _day, _day);
+    addTearDown(retry.dispose);
+    final next = usageBarsProvider(range, retry);
+    container.listen(next, (_, _) {});
+    expect((await container.read(next.future))[12].total, 63);
+    expect(reads.charts, 2);
+  });
 
   test('search and within-item rankings bypass the top five', () async {
     await load(_day);

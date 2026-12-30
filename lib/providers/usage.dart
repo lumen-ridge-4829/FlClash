@@ -77,25 +77,35 @@ Stream<T> _watched<T>(Future<T> Function() read, {Stream<void>? events}) {
 
 /// One sum for each bar of [range].
 @riverpod
-Stream<List<UsageSum>> usageBars(Ref ref, UsageRange range) {
-  return _watched(() async {
-    if (range.period == UsagePeriod.day) {
-      final hours = await usageDatabase.hours(range.from);
+Stream<List<UsageSum>> usageBars(
+  Ref ref,
+  UsageRange range,
+  UsagePageCache cache,
+) {
+  return cache._watch(
+    () => cache._bars?.range == range ? cache._bars?.values : null,
+    (db, current) async {
+      if (range.period == UsagePeriod.day) {
+        final hours = await db.hours(range.from);
+        return [
+          for (var hour = 0; hour < range.barCount; hour++)
+            hours[hour] ?? const UsageSum(),
+        ];
+      }
+      final days = await db.days(range.from, range.to);
       return [
-        for (var hour = 0; hour < range.barCount; hour++)
-          hours[hour] ?? const UsageSum(),
+        for (var index = 0; index < range.barCount; index++)
+          days[usageDay(range.dateOfBar(index))] ?? const UsageSum(),
       ];
-    }
-    final days = await usageDatabase.days(range.from, range.to);
-    return [
-      for (var index = 0; index < range.barCount; index++)
-        days[usageDay(range.dateOfBar(index))] ?? const UsageSum(),
-    ];
-  });
+    },
+    (values) {
+      if (ref.mounted) cache._bars = (range: range, values: values);
+    },
+  );
 }
 
-class UsageTopCache {
-  UsageTopCache() {
+class UsagePageCache {
+  UsagePageCache() {
     _bind();
     usageDatabaseChanges.addListener(_bind);
   }
@@ -105,10 +115,14 @@ class UsageTopCache {
   final _changes = StreamController<void>.broadcast();
   StreamSubscription<void>? _updates;
   int _generation = 0;
+  ({UsageRange range, List<UsageSum> values})? _bars;
+  bool? _recorded;
 
   void _clear() {
     _generation++;
     _ranges.clear();
+    _bars = null;
+    _recorded = null;
   }
 
   void _invalidate() {
@@ -136,40 +150,68 @@ class UsageTopCache {
     unawaited(_changes.close());
   }
 
-  Future<UsageTop?> _read(UsageDimension dimension, int from, int to) async {
-    if (_updates == null) return null;
+  UsagePageCache retain(UsageRange range, int from, int to) {
+    final next = UsagePageCache();
     final key = (from, to);
-    final range = _ranges.remove(key);
-    if (range != null) {
-      _ranges[key] = range;
-      final hit = range[dimension];
-      if (hit != null) return hit;
-    }
+    final tops = _ranges[key];
+    if (tops != null) next._ranges[key] = tops;
+    if (_bars?.range == range) next._bars = _bars;
+    next._recorded = _recorded;
+    return next;
+  }
 
-    final generation = _generation;
-    final db = usageDatabase;
-    bool current() =>
-        _updates != null &&
-        generation == _generation &&
-        identical(db, usageDatabase);
-    try {
-      final rows = await db.ranking(dimension, from, to, limit: _topCount);
-      if (!current()) return null;
-      final count = rows.length < _topCount
-          ? rows.length
-          : await db.nameCount(dimension, from, to);
-      if (!current()) return null;
-      final top = (rows: List<UsageRank>.unmodifiable(rows), count: count);
-      if (dimension == UsageDimension.host) return top;
-      final values = _ranges.remove(key) ?? {};
-      values[dimension] = top;
-      _ranges[key] = values;
-      if (_ranges.length > _maxRanges) _ranges.remove(_ranges.keys.first);
-      return top;
-    } catch (_) {
-      if (current()) rethrow;
-      return null;
-    }
+  Stream<T> _watch<T extends Object>(
+    T? Function() lookup,
+    Future<T?> Function(UsageDatabase db, bool Function() current) read,
+    void Function(T value) store,
+  ) {
+    return _watched<T?>(() async {
+      if (_updates == null) return null;
+      final hit = lookup();
+      if (hit != null) return hit;
+      final generation = _generation;
+      final db = usageDatabase;
+      bool current() =>
+          _updates != null &&
+          generation == _generation &&
+          identical(db, usageDatabase);
+      try {
+        final value = await read(db, current);
+        if (value == null || !current()) return null;
+        store(value);
+        return value;
+      } catch (_) {
+        if (current()) rethrow;
+        return null;
+      }
+    }, events: _changes.stream).where((value) => value != null).cast<T>();
+  }
+
+  Stream<UsageTop> _top(UsageDimension dimension, int from, int to) {
+    final key = (from, to);
+    return _watch<UsageTop>(
+      () {
+        final range = _ranges.remove(key);
+        if (range == null) return null;
+        _ranges[key] = range;
+        return range[dimension];
+      },
+      (db, current) async {
+        final rows = await db.ranking(dimension, from, to, limit: _topCount);
+        if (!current()) return null;
+        final count = rows.length < _topCount
+            ? rows.length
+            : await db.nameCount(dimension, from, to);
+        return (rows: List<UsageRank>.unmodifiable(rows), count: count);
+      },
+      (top) {
+        if (dimension == UsageDimension.host) return;
+        final values = _ranges.remove(key) ?? {};
+        values[dimension] = top;
+        _ranges[key] = values;
+        if (_ranges.length > _maxRanges) _ranges.remove(_ranges.keys.first);
+      },
+    );
   }
 }
 
@@ -179,13 +221,8 @@ Stream<UsageTop> usageTop(
   UsageDimension dimension,
   int from,
   int to,
-  UsageTopCache cache,
-) {
-  return _watched(
-    () => cache._read(dimension, from, to),
-    events: cache._changes.stream,
-  ).where((top) => top != null).cast<UsageTop>();
-}
+  UsagePageCache cache,
+) => cache._top(dimension, from, to);
 
 typedef UsageDetail = ({
   UsageSum sum,
@@ -361,4 +398,8 @@ Stream<UsageRecent> usageRecent(Ref ref) {
 }
 
 @riverpod
-Stream<bool> usageRecorded(Ref ref) => _watched(() => usageDatabase.recorded());
+Stream<bool> usageRecorded(Ref ref, UsagePageCache cache) => cache._watch(
+  () => cache._recorded,
+  (db, _) => db.recorded(),
+  (recorded) => cache._recorded = recorded,
+);

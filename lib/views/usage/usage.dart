@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/database/usage.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -63,11 +64,12 @@ class _UsageViewState extends ConsumerState<UsageView>
   var _today = _currentDay();
   int? _selected;
   _Shown? _shown;
-  UsageTopCache? _cache;
+  UsagePageCache? _cache;
+  bool _away = false;
   double _resumeOffset = 0;
 
   static DateTime _currentDay() {
-    final now = DateTime.now();
+    final now = clock.now();
     return DateTime(now.year, now.month, now.day);
   }
 
@@ -115,7 +117,7 @@ class _UsageViewState extends ConsumerState<UsageView>
   }
 
   /// The last period read in full, so a switch never empties the page.
-  _Shown? _read(UsageTopCache cache) {
+  _Shown? _read(UsagePageCache cache) {
     final range = UsageRange(_period, _offset, _today);
     // An hour has only its total stored, so the rankings stay on its day.
     final day = _period == UsagePeriod.day || _selected == null
@@ -123,7 +125,7 @@ class _UsageViewState extends ConsumerState<UsageView>
         : usageDay(range.dateOfBar(_selected!));
     final from = day ?? range.from;
     final to = day ?? range.to;
-    final bars = ref.watch(usageBarsProvider(range)).value;
+    final bars = ref.watch(usageBarsProvider(range, cache)).value;
     final tops = [
       for (final dimension in _dimensions)
         ref.watch(usageTopProvider(dimension, from, to, cache)),
@@ -221,6 +223,8 @@ class _UsageViewState extends ConsumerState<UsageView>
   @override
   Widget build(BuildContext context) {
     if (!isPageActive || !ref.watch(appVisibleProvider)) {
+      if (_away) return const SizedBox.shrink();
+      _away = true;
       if (_controller.hasClients && _controller.position.hasContentDimensions) {
         final position = _controller.position;
         _resumeOffset = position.pixels
@@ -229,17 +233,32 @@ class _UsageViewState extends ConsumerState<UsageView>
         final storage = position.context.storageContext;
         PageStorage.maybeOf(storage)?.writeState(storage, _resumeOffset);
       }
-      _cache?.dispose();
-      _cache = null;
+      final previous = _cache;
+      final shown = _shown;
+      _cache = shown == null
+          ? null
+          : previous?.retain(shown.range, shown.from, shown.to);
+      previous?.dispose();
       _shown = null;
       return const SizedBox.shrink();
     }
+    if (_away) {
+      _away = false;
+      final today = _currentDay();
+      if (_today != today) {
+        _today = today;
+        _selected = null;
+        _cache?.dispose();
+        _cache = null;
+      }
+    }
     final l = context.appLocalizations;
-    final shown = _read(_cache ??= UsageTopCache());
+    final cache = _cache ??= UsagePageCache();
+    final shown = _read(cache);
     final recording = ref.watch(
       appSettingProvider.select((state) => state.trafficStatistics),
     );
-    final history = recording ? null : ref.watch(usageRecordedProvider);
+    final history = recording ? null : ref.watch(usageRecordedProvider(cache));
     final recorded = history == null || history.hasError ? true : history.value;
     final loading = recorded == null || (recorded && shown == null);
     return Scaffold(
