@@ -67,6 +67,35 @@ class RulesDao extends DatabaseAccessor<Database> with _$RulesDaoMixin {
     return _ownedBy(profileId).map((item) => item.toRule());
   }
 
+  Future<bool> profileUsesRuleSet(int profileId, Set<String> labels) async {
+    if (labels.isEmpty) return false;
+
+    for (final (index, chunk) in labels.chunks(_maxBoundValues).indexed) {
+      var candidate =
+          rules.ruleAction.equalsValue(RuleAction.RULE_SET) &
+          rules.ruleProvider.isIn(chunk);
+      if (index == 0) {
+        candidate =
+            candidate |
+            rules.ruleAction.isInValues(
+              RuleAction.values.where((action) => action.nestsRules),
+            );
+      }
+      final query = selectOnly(rules)
+        ..addColumns([rules.ruleAction, rules.ruleProvider, rules.content])
+        ..where(rules.profileId.equals(profileId) & candidate);
+      for (final row in await query.get()) {
+        final rule = Rule(
+          ruleAction: row.readWithConverter(rules.ruleAction)!,
+          ruleProvider: row.read(rules.ruleProvider),
+          content: row.read(rules.content),
+        );
+        if (rule.ruleSets.any(labels.contains)) return true;
+      }
+    }
+    return false;
+  }
+
   Selectable<int> queryDisabledRuleIds(int profileId) {
     final query = selectOnly(disabledRules)
       ..addColumns([disabledRules.ruleId])
