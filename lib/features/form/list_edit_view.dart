@@ -140,29 +140,30 @@ abstract class EditViewState<W extends ConsumerStatefulWidget, T>
     setState(() {});
   }
 
-  Widget _buildEntry({
-    required T entry,
-    required int index,
-    required int length,
-    required bool isSelected,
-    required bool isEditing,
-  }) {
-    final position = ItemPosition.get(index, length);
+  Widget _buildEntry(int index, {required bool isEditing}) {
+    final entry = _entries[index];
+    final id = idOf(entry);
+    final title = buildTitle(entry);
+    final subtitle = buildSubtitle(entry);
     return ReorderDragStartListener(
-      key: ValueKey(idOf(entry)),
       index: index,
       child: ItemPositionProvider(
-        position: position,
-        child: SelectedDecorationListItem(
-          title: buildTitle(entry),
-          subtitle: buildSubtitle(entry),
-          isSelected: isSelected,
-          isEditing: isEditing,
-          onSelected: () {
-            _handleSelected(entry);
-          },
-          onPressed: () {
-            _handleEdit(entry);
+        position: ItemPosition.get(index, _entries.length),
+        child: Consumer(
+          builder: (_, ref, _) {
+            final isSelected =
+                isEditing &&
+                ref.watch(
+                  itemsProvider(_selectionKey).select((s) => s.contains(id)),
+                );
+            return SelectedDecorationListItem(
+              title: title,
+              subtitle: subtitle,
+              isSelected: isSelected,
+              isEditing: isEditing,
+              onSelected: () => _handleSelected(entry),
+              onPressed: () => _handleEdit(entry),
+            );
           },
         ),
       ),
@@ -172,9 +173,12 @@ abstract class EditViewState<W extends ConsumerStatefulWidget, T>
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
-    final selected = ref.watch(itemsProvider(_selectionKey));
-    final isEditing = selected.isNotEmpty;
+    final isEditing = ref.watch(
+      itemsProvider(_selectionKey).select((selected) => selected.isNotEmpty),
+    );
     final hasChanges = !sameEntries(_entries, _initialEntries);
+    Widget rowAt(int index) => _buildEntry(index, isEditing: isEditing);
+
     return PopGuard(
       onPop: isEditing
           ? (_) {
@@ -239,30 +243,14 @@ abstract class EditViewState<W extends ConsumerStatefulWidget, T>
             ),
             itemCount: _entries.length,
             footer: description,
-            itemBuilder: (context, index) {
-              final entry = _entries[index];
-              return _buildEntry(
-                entry: entry,
-                index: index,
-                length: _entries.length,
-                isSelected: selected.contains(idOf(entry)),
-                isEditing: isEditing,
-              );
-            },
-            proxyDecorator: (child, index, animation) {
-              final entry = _entries[index];
-              return commonProxyDecorator(
-                _buildEntry(
-                  entry: entry,
-                  index: index,
-                  length: _entries.length,
-                  isSelected: selected.contains(idOf(entry)),
-                  isEditing: isEditing,
-                ),
-                index,
-                animation,
-              );
-            },
+            // The reorderable sliver rebuilds on pointer down, even for a tap.
+            itemBuilder: (_, index) => MemoBuilder(
+              key: ValueKey(idOf(_entries[index])),
+              inputs: [rowAt, index],
+              builder: (_) => rowAt(index),
+            ),
+            proxyDecorator: (_, index, animation) =>
+                commonProxyDecorator(rowAt(index), index, animation),
             onReorderItem: _handleReorder,
           ),
         ),
