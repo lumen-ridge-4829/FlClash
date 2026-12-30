@@ -6,6 +6,28 @@ typedef BackupDelivery = Future<bool> Function(String archivePath);
 /// that downloads writes to [downloadPath], which is removed afterwards.
 typedef BackupFetch = Future<String?> Function(String downloadPath);
 
+Future<void> _restoreRows(DatabaseSnapshot data, {required bool replace}) {
+  const workerThreshold = 1000;
+  final rows =
+      data.profiles.length +
+      data.scripts.length +
+      data.rules.length +
+      data.disabledRules.length +
+      data.proxyGroups.length +
+      data.clashProviders.length +
+      data.customProxies.length +
+      data.proxyDialers.length +
+      data.mitmModules.length +
+      (data.iconSets?.length ?? 0);
+  if (rows < workerThreshold) {
+    return database.restore(data, isOverride: replace);
+  }
+  return database.computeWithDatabase<void, Database>(
+    connect: Database.new,
+    computation: (worker) => worker.restore(data, isOverride: replace),
+  );
+}
+
 @Riverpod(keepAlive: true)
 class BackupAction extends _$BackupAction {
   Set<String> _restoring = const {};
@@ -165,7 +187,7 @@ class BackupAction extends _$BackupAction {
           ? null
           : await _copyStagedFiles(snapshot, stagingDirPath);
       try {
-        await database.restore(snapshot, isOverride: replace);
+        await _restoreRows(snapshot, replace: replace);
       } catch (_) {
         await putBack?.call();
         rethrow;
