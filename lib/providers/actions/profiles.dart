@@ -105,24 +105,48 @@ class ProfilesAction extends _$ProfilesAction {
         .read(profilesProvider)
         .where((profile) => profile.type == ProfileType.custom)
         .toList();
-    final groupsByProfile = await database.proxyGroupsDao.queryForProfiles(
-      profiles.map((profile) => profile.id),
-    );
-    final users = <Profile>[];
-    for (final profile in profiles) {
-      final groups = groupsByProfile[profile.id] ?? const <ProxyGroup>[];
-      final inUse = proxyNamesInUse(
-        names.difference({for (final group in groups) group.name}),
-        groups: groups,
-        ruleTargets: ruleTargets[profile.id] ?? const {},
-        dialerTargets: dialerTargets[profile.id] ?? const {},
-        overrides: profile.overrides,
-      );
-      if (inUse.isNotEmpty) {
-        users.add(profile);
+    if (profiles.isEmpty) return [];
+    final targets = {
+      for (final profile in profiles)
+        profile.id: proxyNamesInUse(
+          names,
+          groups: const [],
+          ruleTargets: ruleTargets[profile.id] ?? const {},
+          dialerTargets: dialerTargets[profile.id] ?? const {},
+          overrides: profile.overrides,
+        ),
+    };
+
+    Future<Set<int>> readUsers(Database db) async {
+      final byProfile = await db.proxyGroupsDao.queryForProfiles(targets.keys);
+      final users = <int>{};
+      for (final MapEntry(key: id, value: otherTargets) in targets.entries) {
+        final groups = byProfile[id] ?? const <ProxyGroup>[];
+        final visible = names.difference({
+          for (final group in groups) group.name,
+        });
+        if (otherTargets.any(visible.contains) ||
+            proxyNamesInUse(
+              visible,
+              groups: groups,
+              ruleTargets: const {},
+              dialerTargets: const {},
+              overrides: const ProfileOverrides(),
+            ).isNotEmpty) {
+          users.add(id);
+        }
       }
+      return users;
     }
-    return users;
+
+    final apart = await database.proxyGroupsDao.shouldReadApart(targets.keys);
+    final users = await (apart
+        ? database.readApart(readUsers)
+        : readUsers(database));
+    return [
+      for (final profile in profiles)
+        if (users.contains(profile.id)) profile,
+    ];
   }
 
   Future<Set<String>> groupsInUse(int profileId, Set<int> groupIds) async {

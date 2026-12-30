@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:drift/drift.dart' show QueryExecutor, QueryInterceptor;
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -43,6 +46,21 @@ Future<List<Profile>> _oneAtATime(
   return users;
 }
 
+class _GroupReads extends QueryInterceptor {
+  final rows = <int>[];
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    final result = await super.runSelect(executor, statement, args);
+    if (statement.contains('proxy_groups')) rows.add(result.length);
+    return result;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -63,6 +81,66 @@ void main() {
     expect(users, await _oneAtATime(profiles, names));
     expect(users.map((user) => user.id), expected);
   }
+
+  test(
+    'large group lists stay off the caller while small ones load in one batch',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('proxy-users-');
+      addTearDown(() => dir.delete(recursive: true));
+      final previous = database;
+      final store = database = Database.onFile(
+        File('${dir.path}/groups.sqlite'),
+      );
+      addTearDown(() async {
+        database = previous;
+        await store.close();
+      });
+      final profiles = [
+        _profile(4),
+        _profile(3),
+        _profile(2, const ProfileOverrides(tailscaleDialerProxy: 'x')),
+        _profile(1),
+      ];
+      await store.profilesDao.setAll([
+        for (var i = 1; i <= 4; i++) _profile(i),
+      ]);
+      final container = ProviderContainer.test(
+        overrides: [
+          profilesProvider.overrideWith(() => TestProfiles(profiles)),
+        ],
+      );
+      final action = container.read(profilesActionProvider.notifier);
+      Future<List<int>> reads(int count, int members) async {
+        await store.batch((batch) {
+          batch.insertAllOnConflictUpdate(store.proxyGroups, [
+            for (final profile in profiles)
+              for (var j = 0; j < count; j++)
+                ProxyGroup(
+                  id: profile.id * 1000 + j,
+                  type: GroupType.Selector,
+                  name: profile.id == 3 && j == 0 ? 'x' : 'group $j',
+                  proxies: [
+                    if (profile.id != 2) 'x',
+                    for (var k = 0; k < members; k++) 'node $k',
+                  ],
+                ).toCompanion(profile.id),
+          ]);
+        });
+        final recorder = _GroupReads();
+        final users = await store.runWithInterceptor(
+          () => action.proxyUsers({'x'}),
+          interceptor: recorder,
+        );
+        expect(users, [profiles.first, profiles[2], profiles.last]);
+        return recorder.rows;
+      }
+
+      expect(await reads(3, 5), [1, 12]);
+      expect(await reads(12, 300), [1]);
+      expect(await reads(100, 5), [1]);
+      expect(await reads(100, 300), [1]);
+    },
+  );
 
   test('matches exact group members and default selections', () async {
     final profiles = [_profile(1)];
