@@ -45,6 +45,25 @@ class ProxyGroupsDao extends DatabaseAccessor<Database>
     return stmt.map((item) => item.toProxyGroup());
   }
 
+  Future<Map<int, List<ProxyGroup>>> queryForProfiles(
+    Iterable<int> profileIds,
+  ) async {
+    final groups = <int, List<ProxyGroup>>{};
+    for (final ids in profileIds.toSet().chunks(_maxBoundValues)) {
+      final stmt = proxyGroups.select()
+        ..where((t) => t.profileId.isIn(ids))
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.profileId),
+          (t) => OrderingTerm(expression: t.order, nulls: NullsOrder.last),
+          (t) => OrderingTerm.asc(t.id),
+        ]);
+      for (final row in await stmt.get()) {
+        (groups[row.profileId] ??= []).add(row.toProxyGroup());
+      }
+    }
+    return groups;
+  }
+
   Selectable<int> profileGroupsCount(int profileId) {
     final stmt = proxyGroups.select();
     stmt.where((row) => row.profileId.equals(profileId));

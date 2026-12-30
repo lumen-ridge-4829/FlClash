@@ -101,12 +101,16 @@ class ProfilesAction extends _$ProfilesAction {
       database.rulesDao.targetsNaming(names),
       database.proxyDialersDao.targetsNaming(names),
     ).wait;
+    final profiles = ref
+        .read(profilesProvider)
+        .where((profile) => profile.type == ProfileType.custom)
+        .toList();
+    final groupsByProfile = await database.proxyGroupsDao.queryForProfiles(
+      profiles.map((profile) => profile.id),
+    );
     final users = <Profile>[];
-    for (final profile in ref.read(profilesProvider)) {
-      if (profile.type != ProfileType.custom) {
-        continue;
-      }
-      final groups = await database.proxyGroupsDao.query(profile.id).get();
+    for (final profile in profiles) {
+      final groups = groupsByProfile[profile.id] ?? const <ProxyGroup>[];
       final inUse = proxyNamesInUse(
         names.difference({for (final group in groups) group.name}),
         groups: groups,
