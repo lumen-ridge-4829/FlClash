@@ -10,6 +10,7 @@ import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_riverpod/flutter_riverpod.dart' show Provider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'generated/usage.g.dart';
@@ -17,6 +18,10 @@ part 'generated/usage.g.dart';
 const _topCount = 5;
 
 const usageAllLimit = 2000;
+
+// Only the platform container can rule out labels supplied by overrides.
+final _searchAppLabels = Provider<bool>((_) => true);
+final platformAppLabelSearch = _searchAppLabels.overrideWithValue(app != null);
 
 /// A label with nothing to show is no label, so the package name stands.
 @visibleForTesting
@@ -364,6 +369,10 @@ AsyncValue<UsageAll> usageAll(
     ),
   );
   return names.whenData((rows) {
+    final searchLabels =
+        !inDatabase &&
+        dimension == UsageDimension.app &&
+        ref.watch(_searchAppLabels);
     final kept = inDatabase
         ? rows
         : [
@@ -374,7 +383,7 @@ AsyncValue<UsageAll> usageAll(
                   currentAppLocalizations,
                   dimension,
                   row.name,
-                  label: dimension == UsageDimension.app && row.name.isNotEmpty
+                  label: searchLabels && row.name.isNotEmpty
                       ? ref.watch(appLabelProvider(row.name)).value
                       : null,
                 ),
