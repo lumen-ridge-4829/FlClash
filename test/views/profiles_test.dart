@@ -57,7 +57,7 @@ void main() {
                   height: 100,
                   child: ProfileItem(
                     profile: profile,
-                    groupValue: 1,
+                    isSelected: true,
                     onChanged: (_) {},
                   ),
                 ),

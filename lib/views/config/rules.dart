@@ -115,12 +115,7 @@ class _AddedRulesViewState extends ConsumerState<AddedRulesView> {
         ),
         child: Builder(
           builder: (context) => isSearching
-              ? PrismListView(
-                  padding: _listPadding(context),
-                  itemBuilder: (_, index) => _buildRuleItem(rules, index),
-                  itemExtent: ruleItemHeight,
-                  itemCount: rules.length,
-                )
+              ? _searchResults(rules)
               : PrismReorderableListView(
                   padding: _listPadding(context),
                   itemBuilder: (_, index) => ReorderDragStartListener(
@@ -142,6 +137,23 @@ class _AddedRulesViewState extends ConsumerState<AddedRulesView> {
                 ),
         ),
       ),
+    );
+  }
+
+  Widget _searchResults(List<Rule> rules) {
+    return MemoBuilder(
+      inputs: rules,
+      builder: (context) {
+        // ruleItemHeight uses the app's current text measure.
+        MeasureScope.of(context);
+        return PrismListView(
+          padding: _listPadding(context),
+          itemBuilder: (_, index) =>
+              _buildRuleItem(rules, index, searching: true),
+          itemExtent: ruleItemHeight,
+          itemCount: rules.length,
+        );
+      },
     );
   }
 
@@ -201,11 +213,11 @@ class _AddedRulesViewState extends ConsumerState<AddedRulesView> {
     16 + context.bottomInset,
   );
 
-  Widget _buildRuleItem(List<Rule> rules, int index) {
+  Widget _buildRuleItem(List<Rule> rules, int index, {bool searching = false}) {
     final rule = rules[index];
-    return ItemPositionProvider(
-      key: ObjectKey(rule),
-      position: ItemPosition.get(index, rules.length),
+    final position = ItemPosition.get(index, rules.length);
+    Widget item() => ItemPositionProvider(
+      position: position,
       child: Consumer(
         builder: (_, ref, _) {
           final (editing, checked) = ref.watch(
@@ -223,6 +235,12 @@ class _AddedRulesViewState extends ConsumerState<AddedRulesView> {
           );
         },
       ),
+    );
+    if (!searching) return item();
+    return MemoBuilder(
+      key: ValueKey(rule.id),
+      inputs: [rule, position],
+      builder: (_) => item(),
     );
   }
 }
