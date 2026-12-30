@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -7,15 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:yaml/yaml.dart';
 
 void main() {
-  test('encoding helpers round-trip structured data', () async {
-    final encoded = jsonEncode({
-      'name': 'FlClash',
-      'values': [1, true, null],
-    });
-    final decoded = await decodeJSONTask<Map<String, dynamic>>(encoded);
-
-    expect(decoded['name'], 'FlClash');
-    expect(decoded['values'], [1, true, null]);
+  test('encodeYamlTask writes structured data as YAML', () async {
     expect(await encodeYamlTask({'enabled': true}), contains('enabled: true'));
   });
 

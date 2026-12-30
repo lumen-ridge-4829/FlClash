@@ -66,9 +66,6 @@ object ServiceState {
     val runState = machine.runState
     val tileState = machine.tileState
 
-    val isRunRequested: Boolean
-        get() = machine.isRunRequested
-
     fun attachFlutterEngine(engine: FlutterEngine) =
         AndroidServiceStateHost.attachFlutterEngine(engine)
 

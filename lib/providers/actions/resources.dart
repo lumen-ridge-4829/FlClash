@@ -4,7 +4,7 @@ const _maxManualDownloads = 3;
 
 @Riverpod(keepAlive: true)
 class ResourcesAction extends _$ResourcesAction {
-  var _autoUpdating = false;
+  Set<String>? _skippedInAutoUpdate;
   Future<List<UpdatingMessage>>? _manualUpdate;
 
   @override
@@ -124,19 +124,18 @@ class ResourcesAction extends _$ResourcesAction {
   }
 
   /// Geo files are left to the Core, which reads the same two settings.
-  Future<void> autoUpdate() => _autoUpdate(_due());
+  Future<void> autoUpdate() => _autoUpdate();
 
   /// Fetches the module files a restore or a disabled MITM left missing.
-  Future<void> autoUpdateModules() => _autoUpdate(_dueModules());
+  Future<void> autoUpdateModules() => _autoUpdate(modulesOnly: true);
 
-  Future<void> _autoUpdate(
-    Stream<(String, Future<void> Function())> due,
-  ) async {
-    if (_autoUpdating) {
-      return;
-    }
-    _autoUpdating = true;
+  Future<void> _autoUpdate({bool modulesOnly = false}) async {
+    if (_skippedInAutoUpdate != null) return;
+    final skipped = _skippedInAutoUpdate = {
+      ...ref.read(backupActionProvider.notifier)._restoring,
+    };
     try {
+      final due = modulesOnly ? _dueModules() : _due(skipped);
       await for (final (label, update) in due) {
         if (!ref.mounted) return;
         try {
@@ -154,19 +153,20 @@ class ResourcesAction extends _$ResourcesAction {
         logLevel: LogLevel.warning,
       );
     } finally {
-      _autoUpdating = false;
+      _skippedInAutoUpdate = null;
     }
   }
 
   /// A resource is read when its turn comes, after the ones before it have
   /// downloaded, so one deleted or refreshed meanwhile is not fetched again.
-  Stream<(String, Future<void> Function())> _due() async* {
+  Stream<(String, Future<void> Function())> _due(Set<String> skipped) async* {
     final profiles = ref.read(profilesActionProvider.notifier);
     for (final id in [
       for (final profile in ref.read(profilesProvider)) profile.id,
     ]) {
       final profile = ref.read(profilesProvider).getProfile(id);
       if (profile != null &&
+          !skipped.contains(profile.updatingKey) &&
           profile.type == ProfileType.url &&
           profile.autoUpdate &&
           (profile.lastUpdateDate
@@ -177,16 +177,20 @@ class ResourcesAction extends _$ResourcesAction {
       }
     }
     if (ref.read(patchClashConfigProvider).geoAutoUpdate) {
-      for (final iconSet in await database.iconSetsDao.query().get()) {
-        if (iconSet.isRemote && _isDue(iconSet.lastUpdateTime)) {
+      await for (final id in database.iconSetsDao.dueIds(_iconCutoff)) {
+        final iconSet = await database.iconSetsDao.get(id).getSingleOrNull();
+        if (iconSet != null &&
+            iconSet.url.trim().isNotEmpty &&
+            _isDue(iconSet.lastUpdateTime)) {
           yield (iconSet.name, () => updateIconSet(iconSet));
         }
       }
       final scripts = ref.read(scriptsActionProvider.notifier);
-      for (final id
-          in await database.scriptsDao.query().map((s) => s.id).get()) {
+      await for (final id in database.scriptsDao.remoteIds()) {
         final script = await database.scriptsDao.get(id).getSingleOrNull();
-        if (script?.url != null && _isDue(script!.lastUpdateTime)) {
+        if (script?.url?.trim().isNotEmpty == true &&
+            !skipped.contains(script!.updatingKey) &&
+            _isDue(script.lastUpdateTime)) {
           yield (script.label, () => scripts.updateScript(script));
         }
       }
@@ -210,11 +214,19 @@ class ResourcesAction extends _$ResourcesAction {
     yield* _dueModules();
   }
 
+  DateTime _iconCutoff() {
+    final interval = ref.read(patchClashConfigProvider).geoUpdateInterval;
+    return clock
+        .now()
+        .subtract(Duration(hours: interval))
+        .add(const Duration(seconds: 1));
+  }
+
   bool _isDue(DateTime? lastUpdateTime) {
     final setting = ref.read(patchClashConfigProvider);
     final interval = Duration(hours: setting.geoUpdateInterval);
     return setting.geoAutoUpdate &&
-        (lastUpdateTime?.add(interval).isBeforeNow ?? true);
+        (lastUpdateTime?.add(interval).isBefore(clock.now()) ?? true);
   }
 
   Stream<(String, Future<void> Function())> _dueModules() async* {
@@ -222,11 +234,10 @@ class ResourcesAction extends _$ResourcesAction {
       return;
     }
     final modules = ref.read(mitmModulesActionProvider.notifier);
-    for (final id
-        in await database.mitmModulesDao.query().map((m) => m.id).get()) {
+    await for (final id in database.mitmModulesDao.remoteIds()) {
       if (!ref.mounted) return;
       final module = await database.mitmModulesDao.get(id).getSingleOrNull();
-      if (module == null || !module.isRemote) continue;
+      if (module == null || module.url?.trim().isNotEmpty != true) continue;
       // A remote module whose file is gone is fetched again whatever its age.
       final due = _isDue(module.lastUpdateTime);
       if (!due && await File(await modules._pathOf(module)).exists()) continue;

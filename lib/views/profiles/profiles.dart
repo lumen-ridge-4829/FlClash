@@ -26,8 +26,8 @@ Future<void> syncProfile(WidgetRef ref, Profile profile) async {
   );
 }
 
-double get _profileItemHeight {
-  final measure = globalState.measure;
+double _profileItemHeight(BuildContext context) {
+  final measure = MeasureScope.of(context);
   return listRowExtent(
     titleHeight: measure.textHeight(AppTextStyle.headline),
     subtitleHeight: measure.textHeight(AppTextStyle.footnote),
@@ -94,54 +94,46 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer(
-      builder: (context, ref, _) {
-        final appLocalizations = context.appLocalizations;
-        final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
-        final state = ref.watch(profilesStateProvider);
-        final spacing = cardSpacingOf(context, ref.watch(viewModeProvider));
-        final picker = widget.picker;
-        final isMobile =
-            getViewMode(MediaQuery.sizeOf(context).width) == ViewMode.mobile;
-        final refresh = !picker && state.profiles.isNotEmpty;
-        final refreshing =
-            refresh && ref.watch(loadingProvider(LoadingTag.profilesRefresh));
-        final grid = _ProfilesGrid(
-          profiles: state.profiles,
-          currentProfileId: state.currentProfileId,
-          spacing: spacing,
-          picker: picker,
-          refreshing: refreshing,
-          onRefresh: isMobile && refresh ? _update : null,
-        );
-        return Scaffold(
-          isLoading: isLoading || (!isMobile && refreshing),
-          title: appLocalizations.profiles,
-          iconActions: picker
-              ? const []
-              : _buildActions(state.profiles, isMobile),
-          actions: state.profiles.isEmpty || picker
-              ? null
-              : [_addButton(isMobile)],
-          body: NullStatusSwitcher(
-            isEmpty: state.profiles.isEmpty,
-            nullStatus: NullStatus(
-              label: appLocalizations.nullTip(appLocalizations.profiles),
-              description: appLocalizations.nullProfileDesc,
-              illustration: NullStatusIllustration.profile,
-              action: AddProfileMenu(
-                builder: (open) => TonalButton(
-                  size: TonalButtonSize.bar,
-                  glyph: AppGlyphs.addCircle,
-                  label: appLocalizations.addProfile,
-                  onPressed: open,
-                ),
-              ),
+    final appLocalizations = context.appLocalizations;
+    final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
+    final state = ref.watch(profilesStateProvider);
+    final spacing = cardSpacingOf(context, ref.watch(viewModeProvider));
+    final picker = widget.picker;
+    final isMobile =
+        getViewMode(MediaQuery.sizeOf(context).width) == ViewMode.mobile;
+    final refresh = !picker && state.profiles.isNotEmpty;
+    final refreshing =
+        refresh && ref.watch(loadingProvider(LoadingTag.profilesRefresh));
+    final grid = _ProfilesGrid(
+      profiles: state.profiles,
+      currentProfileId: state.currentProfileId,
+      spacing: spacing,
+      picker: picker,
+      refreshing: refreshing,
+      onRefresh: isMobile && refresh ? _update : null,
+    );
+    return Scaffold(
+      isLoading: isLoading || (!isMobile && refreshing),
+      title: appLocalizations.profiles,
+      iconActions: picker ? const [] : _buildActions(state.profiles, isMobile),
+      actions: state.profiles.isEmpty || picker ? null : [_addButton(isMobile)],
+      body: NullStatusSwitcher(
+        isEmpty: state.profiles.isEmpty,
+        nullStatus: NullStatus(
+          label: appLocalizations.nullTip(appLocalizations.profiles),
+          description: appLocalizations.nullProfileDesc,
+          illustration: NullStatusIllustration.profile,
+          action: AddProfileMenu(
+            builder: (open) => TonalButton(
+              size: TonalButtonSize.bar,
+              glyph: AppGlyphs.addCircle,
+              label: appLocalizations.addProfile,
+              onPressed: open,
             ),
-            child: grid,
           ),
-        );
-      },
+        ),
+        child: grid,
+      ),
     );
   }
 }
@@ -205,7 +197,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     if (index == -1) {
       return null;
     }
-    final height = _profileItemHeight;
+    final height = _profileItemHeight(context);
     final row = index ~/ _columnsFor(width);
     final topOffset = row * (height + widget.spacing);
     final atBottom = topOffset + _padding.vertical + height - viewport;
@@ -224,7 +216,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     final rows = (widget.profiles.length / _columnsFor(size.width)).ceil();
     final extent =
         _padding.vertical +
-        rows * _profileItemHeight +
+        rows * _profileItemHeight(context) +
         math.max(0, rows - 1) * widget.spacing;
     return _revealOffset(
           width: size.width,
@@ -257,13 +249,17 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     final profiles = widget.profiles;
     final children = SliverChildBuilderDelegate((context, index) {
       final profile = profiles[index];
-      return ProfileItem(
+      final isSelected = profile.id == widget.currentProfileId;
+      return MemoBuilder(
         key: ValueKey(profile.id),
-        profile: profile,
-        groupValue: widget.currentProfileId,
-        onChanged: (profileId) {
-          ref.read(currentProfileIdProvider.notifier).value = profileId;
-        },
+        inputs: [profile, isSelected],
+        builder: (_) => ProfileItem(
+          profile: profile,
+          isSelected: isSelected,
+          onChanged: (profileId) {
+            ref.read(currentProfileIdProvider.notifier).value = profileId;
+          },
+        ),
       );
     }, childCount: profiles.length);
     final grid = WidthBuilder(
@@ -285,7 +281,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
               crossAxisCount: _columnsFor(width),
               mainAxisSpacing: widget.spacing,
               crossAxisSpacing: widget.spacing,
-              mainAxisExtent: _profileItemHeight,
+              mainAxisExtent: _profileItemHeight(context),
             ),
             delegate: children,
           ),
@@ -314,13 +310,13 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
 
 class ProfileItem extends ConsumerWidget {
   final Profile profile;
-  final int? groupValue;
+  final bool isSelected;
   final void Function(int? value) onChanged;
 
   const ProfileItem({
     super.key,
     required this.profile,
-    required this.groupValue,
+    required this.isSelected,
     required this.onChanged,
   });
 
@@ -406,8 +402,7 @@ class ProfileItem extends ConsumerWidget {
         profile.exportFileName,
         mFile.readAsBytesSync(),
       );
-      if (value == null) return false;
-      return true;
+      return value != null;
     }, title: appLocalizations.tip);
     if (res == true && context.mounted) {
       dialogs.showBanner(
@@ -417,17 +412,9 @@ class ProfileItem extends ConsumerWidget {
     }
   }
 
-  void _handlePushGenProfilePage(BuildContext context, int id) {
-    BaseNavigator.push(context, ExtendView(profileId: id));
-  }
-
-  void _handlePushCustomProfilePage(BuildContext context, int id) {
-    BaseNavigator.push(context, CustomProfileView(profileId: id));
-  }
-
   void _handleEdit(BuildContext context) {
     if (profile.type == ProfileType.custom) {
-      _handlePushCustomProfilePage(context, profile.id);
+      BaseNavigator.push(context, CustomProfileView(profileId: profile.id));
     } else {
       unawaited(showEditProfile(context, profile));
     }
@@ -463,7 +450,7 @@ class ProfileItem extends ConsumerWidget {
           glyph: AppGlyphs.puzzle,
           label: appLocalizations.extend,
           onPressed: () {
-            _handlePushGenProfilePage(context, profile.id);
+            BaseNavigator.push(context, ExtendView(profileId: profile.id));
           },
         ),
       if (isUrl)
@@ -528,7 +515,6 @@ class ProfileItem extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isUpdating = ref.watch(isUpdatingProvider(profile.updatingKey));
     final subscriptionInfo = _subscriptionInfo;
-    final isSelected = profile.id == groupValue;
     return ContextMenuRegion(
       menuBuilder: isUpdating ? null : (context) => _menuItems(context, ref),
       child: Card(
@@ -540,7 +526,7 @@ class ProfileItem extends ConsumerWidget {
         },
         child: ListItem(
           key: Key(profile.id.toString()),
-          minTileHeight: _profileItemHeight,
+          minTileHeight: _profileItemHeight(context),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             spacing: 8,

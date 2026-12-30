@@ -8,6 +8,7 @@ import 'package:fl_clash/common/mitm_export.dart';
 import 'package:fl_clash/common/mitm_module_file.dart';
 import 'package:fl_clash/features/mitm/module_editor.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/core.dart';
 import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/providers/mitm.dart';
@@ -44,10 +45,14 @@ List<PopupMenuItem> mitmExchangeMenuItems(
   required Future<MitmExchange?> Function() load,
 }) {
   final appLocalizations = context.appLocalizations;
+  final session = ref.read(endedCoreSessionsProvider);
   Future<void> withExchange(
     Future<void> Function(MitmExchange exchange) action,
   ) async {
     final exchange = await globalState.safeRun(load);
+    if (!context.mounted || ref.read(endedCoreSessionsProvider) != session) {
+      return;
+    }
     if (exchange == null) {
       dialogs.showBanner(currentAppLocalizations.httpRequestCleared);
       return;
@@ -155,12 +160,15 @@ Future<bool> _warned(WidgetRef ref, String action) async {
     return true;
   }
   final appLocalizations = currentAppLocalizations;
+  final session = ref.read(endedCoreSessionsProvider);
   final accepted = await dialogs.showMessage(
     title: appLocalizations.httpExportPrivateTitle,
     message: TextSpan(text: appLocalizations.httpExportPrivate),
     confirmText: action,
   );
-  if (accepted != true) {
+  if (accepted != true ||
+      !ref.context.mounted ||
+      ref.read(endedCoreSessionsProvider) != session) {
     return false;
   }
   ref.read(mitmExportWarnedProvider.notifier).accept();

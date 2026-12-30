@@ -130,18 +130,22 @@ class YamlSchema {
   };
 
   /// The fields of a map whose `type` is [type], all variants when unknown.
-  Map<String, YamlSchema> fieldsFor(String? type) {
+  Map<String, YamlSchema> fieldsFor(String? type, {String? strategy}) {
     if (variants.isEmpty) {
       return fields;
     }
     final variant = variants[type];
-    return {
+    final result = {
       ...fields,
       if (variant != null)
         ...variant
       else
         for (final fields in variants.values) ...fields,
     };
+    if (type == 'load-balance' && strategy == 'round-robin') {
+      result.remove('hash-key');
+    }
+    return result;
   }
 }
 
@@ -1310,6 +1314,7 @@ const _proxyGroupFields = {
 const _proxyGroupVariants = {
   'select': {'default-selected': _policy},
   'url-test': {'tolerance': _str},
+  'fallback': <String, YamlSchema>{},
   'smart': {'tolerance': _str, 'policy-priority': _str},
   'load-balance': {
     'strategy': YamlSchema.scalar([

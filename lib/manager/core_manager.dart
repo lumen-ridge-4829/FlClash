@@ -514,7 +514,7 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   void _onLogs(List<LogEntry> entries) {
     if (entries.isEmpty) return;
-    final logs = entries.map(logOf).toList(growable: false);
+    final logs = logsOf(entries);
     ref.read(logsProvider.notifier).update((state) => state.appendAll(logs));
     for (final (index, log) in logs.indexed) {
       if (log.logLevel == LogLevel.error &&

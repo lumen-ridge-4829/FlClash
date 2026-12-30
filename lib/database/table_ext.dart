@@ -4,6 +4,65 @@ part of 'database.dart';
 const _maxBoundValues = 900;
 
 extension TableInfoExt<Tbl extends Table, Row> on TableInfo<Tbl, Row> {
+  Stream<int> _remoteIds(
+    Expression<int> id,
+    Expression<String> url,
+    Expression<int> order, {
+    Expression<bool> Function()? where,
+  }) async* {
+    final ordering = [
+      OrderingTerm(expression: order, nulls: NullsOrder.last),
+      OrderingTerm.asc(id),
+    ];
+    final remote = url.isNotNull() & url.regexp(r'[^\s\u0085]');
+    Expression<bool> eligible() => where == null ? remote : remote & where();
+    final query = selectOnly()
+      ..addColumns([id, order])
+      ..where(eligible())
+      ..orderBy(ordering);
+    final matches = await query.get();
+    if (matches.isEmpty) return;
+
+    // Freeze the order before downloading, but recheck gaps when their turn comes.
+    final first = matches.first.read(id)!;
+    final rank = matches.first.read(order);
+    final after = id.isBiggerThanValue(first);
+    final tail = selectOnly()
+      ..addColumns([id])
+      ..where(
+        rank == null
+            ? order.isNull() & after
+            : order.isNull() |
+                  order.isBiggerThanValue(rank) |
+                  (order.equals(rank) & after),
+      )
+      ..orderBy(ordering);
+    final pending = await tail.map((row) => row.read(id)!).get();
+    yield first;
+
+    final candidates = {for (final row in matches) row.read(id)!};
+    var i = 0;
+    while (i < pending.length) {
+      if (candidates.contains(pending[i])) {
+        yield pending[i++];
+        continue;
+      }
+      var end = i + 1;
+      while (end < pending.length &&
+          end - i < _maxBoundValues &&
+          !candidates.contains(pending[end])) {
+        end++;
+      }
+      final gap = selectOnly()
+        ..addColumns([id])
+        ..where(id.isIn(pending.sublist(i, end)) & eligible());
+      candidates.addAll(await gap.map((row) => row.read(id)!).get());
+      while (i < end && !candidates.contains(pending[i])) {
+        i++;
+      }
+    }
+  }
+
   void setAll(
     Batch batch,
     Iterable<Insertable<Row>> items, {

@@ -418,7 +418,7 @@ class GeneralView extends ConsumerWidget {
         (state) => state.externalController == ExternalControllerStatus.open,
       ),
     );
-    return BaseScaffold(
+    return Scaffold(
       title: appLocalizations.general,
       body: SectionsView(
         children: [

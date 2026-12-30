@@ -5530,6 +5530,10 @@ abstract class _$Database extends GeneratedDatabase {
     'idx_rules_profile_order',
     'CREATE INDEX idx_rules_profile_order ON rules (profile_id, "order")',
   );
+  late final Index idxDisabledRulesRule = Index(
+    'idx_disabled_rules_rule',
+    'CREATE INDEX IF NOT EXISTS idx_disabled_rules_rule ON disabled_rules (rule_id)',
+  );
   late final Index idxProxyGroupsProfileOrder = Index(
     'idx_proxy_groups_profile_order',
     'CREATE INDEX idx_proxy_groups_profile_order ON proxy_groups (profile_id, "order")',
@@ -5537,6 +5541,10 @@ abstract class _$Database extends GeneratedDatabase {
   late final Index lastAccessedUrl = Index(
     'last_accessed_url',
     'CREATE INDEX last_accessed_url ON icon_records (last_accessed, url)',
+  );
+  late final Index idxProxyDialersProxy = Index(
+    'idx_proxy_dialers_proxy',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_dialers_proxy ON proxy_dialers (proxy_id)',
   );
   late final ProfilesDao profilesDao = ProfilesDao(this as Database);
   late final ScriptsDao scriptsDao = ScriptsDao(this as Database);
@@ -5574,8 +5582,10 @@ abstract class _$Database extends GeneratedDatabase {
     mitmModules,
     idxRuleTarget,
     idxRulesProfileOrder,
+    idxDisabledRulesRule,
     idxProxyGroupsProfileOrder,
     lastAccessedUrl,
+    idxProxyDialersProxy,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([

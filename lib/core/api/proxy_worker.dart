@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:isolate';
 
 import 'package:fl_clash/common/common.dart';
@@ -20,9 +21,27 @@ class ProxyWorker {
   var _closed = false;
   var _nextId = 0;
 
-  final List<Object> _queued = [];
+  final _queued = Queue<Object>();
   final Map<int, Completer<List<Group>?>> _pending = {};
   final Map<String, Group> _published = {};
+  Set<String>? _names;
+  Set<String> _testUrls = const {};
+  bool _applying = false;
+  bool _listingPending = false;
+
+  void Function()? onListing;
+
+  bool acceptsDelay(String name) =>
+      _listingPending || (_names?.contains(name) ?? true);
+
+  bool _changesListing(ProxyUpdate update) {
+    final names = _names;
+    if (names == null || update is ProxiesReset) return true;
+    final delta = (update as ProxiesChanged).delta;
+    return delta.removed.isNotEmpty ||
+        delta.nodes.any((node) => !names.contains(node.name)) ||
+        delta.groups.any((group) => !names.contains(group.name));
+  }
 
   void Function(Object error)? onFailed;
 
@@ -39,6 +58,7 @@ class ProxyWorker {
       }
       _needsReset = false;
     }
+    if (!_listingPending) _listingPending = _changesListing(update);
     _enqueue(update);
   }
 
@@ -78,6 +98,10 @@ class ProxyWorker {
 
   void _release() {
     _queued.clear();
+    _applying = false;
+    _listingPending = false;
+    _names = null;
+    _testUrls = const {};
     _published.clear();
     if (_sendPort case final port?) {
       Isolate.current.removeOnExitListener(port);
@@ -91,14 +115,42 @@ class ProxyWorker {
   }
 
   void _enqueue(Object message) {
-    final sendPort = _sendPort;
-    if (sendPort != null) {
-      sendPort.send(message);
-      return;
-    }
     _queued.add(message);
     if (_receivePort == null) {
       unawaited(_start());
+    } else {
+      _flush();
+    }
+  }
+
+  // The snapshot is decoded only in the worker. Wait for its URLs before
+  // copying a delay sort to the port, without overtaking earlier builds.
+  void _flush() {
+    final port = _sendPort;
+    if (port == null) return;
+    while (_queued.isNotEmpty && !_applying) {
+      final message = _queued.removeFirst();
+      if (message is ProxyUpdate) {
+        _applying = true;
+      }
+      if (message is _BuildRequest && message.delayMap.isNotEmpty) {
+        final urls = {
+          for (final url in _testUrls)
+            url.takeFirstValid([message.defaultTestUrl]),
+        };
+        final DelayMap scoped = {
+          for (final url in urls) url: ?message.delayMap[url],
+        };
+        port.send((
+          id: message.id,
+          sortType: message.sortType,
+          delayMap: scoped,
+          selectedMap: message.selectedMap,
+          defaultTestUrl: message.defaultTestUrl,
+        ));
+      } else {
+        port.send(message);
+      }
     }
   }
 
@@ -145,10 +197,20 @@ class ProxyWorker {
     if (message is SendPort) {
       Isolate.current.addOnExitListener(message);
       _sendPort = message;
-      for (final item in _queued) {
-        message.send(item);
+      _flush();
+      return;
+    }
+    if (message is _Listing) {
+      _applying = false;
+      _testUrls = message.testUrls;
+      if (message.names case final names?) {
+        _names = names.isEmpty ? null : names;
       }
-      _queued.clear();
+      if (_listingPending) {
+        _listingPending = _queued.whereType<ProxyUpdate>().any(_changesListing);
+        if (!_listingPending && _names != null) onListing?.call();
+      }
+      _flush();
       return;
     }
     if (message is _BuildResponse) {
@@ -225,6 +287,8 @@ class ProxyWorker {
   }
 }
 
+typedef _Listing = ({Set<String>? names, Set<String> testUrls});
+
 typedef _BuildRequest = ({
   int id,
   ProxiesSortType sortType,
@@ -267,7 +331,7 @@ void _workerMain(SendPort replyPort) {
     }
     if (message is ProxyUpdate) {
       try {
-        state.apply(message);
+        replyPort.send(state.apply(message));
       } catch (error, stackTrace) {
         try {
           replyPort.send((error: error, stackTrace: stackTrace));
@@ -297,10 +361,11 @@ final class _ProxyWorkerState {
   final Map<String, Group> _sent = {};
   ProxiesSortType? _lastSortType;
 
-  void apply(ProxyUpdate update) {
+  _Listing apply(ProxyUpdate update) {
+    final names = _book.apply(update);
     switch (update) {
-      case ProxiesReset():
-        _book.apply(update);
+      case ProxiesReset(:final groups):
+        if (names == null && groups.groups.every(_sameGroup)) break;
         _unsorted.clear();
         _builtInfos.clear();
         _memberSets.clear();
@@ -308,11 +373,29 @@ final class _ProxyWorkerState {
         _dirtyMeta.clear();
         _sent.clear();
       case ProxiesChanged(:final delta):
-        _applyDelta(update, delta);
+        _applyDelta(delta);
     }
+    return (
+      names: names,
+      testUrls: {
+        for (final name in _book.order)
+          if (_book.groupOf(name) case final group?) group.testUrl,
+      },
+    );
   }
 
-  void _applyDelta(ProxiesChanged update, ProxyDelta delta) {
+  bool _sameGroup(GroupInfo group) {
+    final previous = _builtInfos[group.name];
+    return previous != null &&
+        previous.type == group.type &&
+        previous.now == group.now &&
+        previous.hidden == group.hidden &&
+        previous.testUrl == group.testUrl &&
+        previous.icon == group.icon &&
+        _sameNames(previous.all, group.all);
+  }
+
+  void _applyDelta(ProxyDelta delta) {
     final changedRefs = <String>{
       ...delta.removed,
       for (final node in delta.nodes) node.name,
@@ -330,7 +413,6 @@ final class _ProxyWorkerState {
         _memberSets.remove(name);
       }
     }
-    _book.apply(update);
     for (final name in delta.removed) {
       _dropUnsorted(name);
       _dirtyMembers.remove(name);

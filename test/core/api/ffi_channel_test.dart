@@ -295,10 +295,79 @@ void main() {
     expect(await channel.waitUntilConnected(Duration.zero), 1);
   });
 
-  test('waiting times out without a session', () {
-    expect(
-      channel.waitUntilConnected(const Duration(milliseconds: 20)),
-      throwsA(isA<TimeoutException>()),
+  test('expired waits receive no events on reconnect', () async {
+    channel.connect();
+    channel.disconnect();
+    var lateEvents = 0;
+
+    Future<void> expire(Duration timeout) => expectLater(
+      channel.waitUntilConnected(timeout),
+      throwsA(
+        isA<TimeoutException>()
+            .having((e) => e.duration, 'duration', timeout)
+            .having((e) => e.message, 'message', 'Future not completed'),
+      ),
     );
+
+    await runZoned(
+      () async {
+        for (var batch = 0; batch < 4; batch++) {
+          await Future.wait([
+            for (var i = 0; i < 25; i++) expire(Duration(milliseconds: i % 3)),
+          ]);
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        runUnary: <R, T>(self, parent, zone, R Function(T) f, T value) {
+          if (value is ChannelEvent) {
+            lateEvents++;
+          }
+          return parent.runUnary(zone, f, value);
+        },
+      ),
+    );
+
+    final waiting = channel.waitUntilConnected(const Duration(seconds: 5));
+    channel.connect();
+
+    expect(await waiting, 2);
+    expect(lateEvents, 0);
   });
+
+  test(
+    'a timeout leaves other waits for the first connection intact',
+    () async {
+      final first = channel.waitUntilConnected(const Duration(seconds: 5));
+      final second = channel.waitUntilConnected(const Duration(seconds: 10));
+      await expectLater(
+        channel.waitUntilConnected(Duration.zero),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      channel.connect();
+      channel.disconnect();
+      channel.connect();
+
+      expect(await first, 1);
+      expect(await second, 1);
+      expect(await channel.waitUntilConnected(Duration.zero), 2);
+    },
+  );
+
+  test(
+    'closing ends pending and subsequent waits with a state error',
+    () async {
+      final pending = expectLater(
+        channel.waitUntilConnected(const Duration(minutes: 1)),
+        throwsStateError,
+      );
+
+      await channel.close();
+      await pending;
+      await expectLater(
+        channel.waitUntilConnected(Duration.zero),
+        throwsStateError,
+      );
+    },
+  );
 }

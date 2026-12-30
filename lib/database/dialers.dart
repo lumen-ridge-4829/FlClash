@@ -1,6 +1,9 @@
 part of 'database.dart';
 
 @DataClassName('RawProxyDialer')
+@TableIndex.sql(
+  'CREATE INDEX IF NOT EXISTS idx_proxy_dialers_proxy ON proxy_dialers (proxy_id)',
+)
 class ProxyDialers extends Table {
   @override
   String get tableName => 'proxy_dialers';

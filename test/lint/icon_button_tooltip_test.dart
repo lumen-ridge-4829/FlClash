@@ -14,9 +14,7 @@ Iterable<File> _dartFilesIn(String root) sync* {
   for (final entity in directory.listSync(recursive: true)) {
     if (entity is File &&
         entity.path.endsWith('.dart') &&
-        !entity.path.endsWith('.g.dart') &&
-        !entity.path.endsWith('.freezed.dart') &&
-        !entity.path.contains('/generated/')) {
+        !isGeneratedDart(posixRelative(entity.path))) {
       yield entity;
     }
   }
@@ -48,9 +46,9 @@ void main() {
         // An icon slot holding text is already its own visible label.
         if (RegExp(r'icon:\s*Text\(').hasMatch(arguments)) continue;
 
-        final line = '\n'.allMatches(source.substring(0, match.start)).length;
         unlabelled.add(
-          '${file.path}:${line + 1} — an icon has no accessible name, so '
+          '${posixRelative(file.path)}:${lineOf(source, match.start)} — '
+          'an icon has no accessible name, so '
           'TalkBack and VoiceOver announce nothing and the desktop build shows '
           'no hover hint.',
         );

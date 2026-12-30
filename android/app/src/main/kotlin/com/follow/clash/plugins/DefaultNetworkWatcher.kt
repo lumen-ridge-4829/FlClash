@@ -37,10 +37,6 @@ class NetworkReports(private val onChanged: (Map<String, Boolean>) -> Unit) {
         if (previous?.first == path && (previous.second || !validated)) return
         onChanged(mapOf("wifi" to path.wifi, "vpn" to path.vpn))
     }
-
-    fun reset() {
-        seen = null
-    }
 }
 
 class DefaultNetworkWatcher(

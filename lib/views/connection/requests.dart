@@ -69,7 +69,7 @@ class _RequestsViewState extends ConsumerState<RequestsView>
   void initState() {
     super.initState();
     if (_segment == RequestsSegment.http &&
-        !_showsHttp(ref.read(patchClashConfigProvider))) {
+        !httpCapturing(ref.read(patchClashConfigProvider))) {
       _segment = RequestsSegment.connections;
     }
     _connections = ConnectionsSegmentController(
@@ -95,7 +95,7 @@ class _RequestsViewState extends ConsumerState<RequestsView>
       isMounted: () => mounted,
     );
     _httpVisibilitySubscription = ref.listenManual(
-      patchClashConfigProvider.select(_showsHttp),
+      patchClashConfigProvider.select(httpCapturing),
       (_, shows) {
         if (!shows && _segment == RequestsSegment.http) {
           _setSegment(RequestsSegment.connections);
@@ -319,7 +319,7 @@ class _RequestsViewState extends ConsumerState<RequestsView>
     final hasActive = ref.watch(
       requestsProvider.select((log) => log.activeCount > 0),
     );
-    final showsHttp = ref.watch(patchClashConfigProvider.select(_showsHttp));
+    final showsHttp = ref.watch(patchClashConfigProvider.select(httpCapturing));
     final offersCapture = ref.watch(
       patchClashConfigProvider.select(_offersCapture),
     );
@@ -545,8 +545,6 @@ class _RequestsHeader extends StatelessWidget {
     );
   }
 }
-
-bool _showsHttp(PatchClashConfig state) => httpCapturing(state);
 
 bool _offersCapture(PatchClashConfig state) => state.mitm.enable;
 

@@ -35,9 +35,6 @@ class ScaffoldKeyword {
   final VoidCallback onDeleted;
 }
 
-typedef AppBarSearchStateBuilder =
-    AppBarSearchState? Function(AppBarSearchState? state);
-
 class Scaffold extends StatefulWidget {
   final Widget body;
   final Color? backgroundColor;
@@ -166,13 +163,13 @@ class ScaffoldState extends State<Scaffold>
     HardwareKeyboard.instance.addHandler(_handleSearchShortcut);
   }
 
-  Future<void> _updateSearchState(AppBarSearchStateBuilder builder) async {
-    _appBarState.value = builder(_appBarState.value);
+  void _updateSearchState(String? query) {
+    _appBarState.value = _appBarState.value?.withQuery(query);
   }
 
   void _handleToSearch() {
     _searchOrigin.value = _measureSearchOrigin();
-    _updateSearchState((state) => state?.withQuery(''));
+    _updateSearchState('');
     _moveSearch(open: true);
     // The field's autofocus yields to any focus already in the page's scope.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -330,7 +327,7 @@ class ScaffoldState extends State<Scaffold>
     _searchOrigin.value = _searchOrigin.value?.withField(field);
     _handleClearInput();
     _searchFocusNode.unfocus();
-    _updateSearchState((state) => state?.withQuery(null));
+    _updateSearchState(null);
     _moveSearch(open: false);
     // The covered bar, search button included, returns with the next frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'sources.dart';
 
 const _uiRoots = [
   'lib/ui',
@@ -22,12 +23,6 @@ const _forbidden = <String, String>{
       'reach Android app plugin methods through systemActionProvider, not lib/plugins/app.dart',
 };
 
-bool _isGenerated(String path) {
-  return path.contains('/generated/') ||
-      path.endsWith('.g.dart') ||
-      path.endsWith('.freezed.dart');
-}
-
 void main() {
   test('the UI layer never reaches a process-wide singleton directly', () {
     final offenders = <String>[];
@@ -41,8 +36,8 @@ void main() {
         if (entity is! File || !entity.path.endsWith('.dart')) {
           continue;
         }
-        final relative = p.relative(entity.path);
-        if (_isGenerated(relative)) {
+        final relative = posixRelative(entity.path);
+        if (isGeneratedDart(relative)) {
           continue;
         }
         final lines = entity.readAsLinesSync();

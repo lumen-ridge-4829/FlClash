@@ -1,5 +1,21 @@
 part of '../code_area.dart';
 
+class _MatchScrollActivity extends DrivenScrollActivity {
+  _MatchScrollActivity(
+    ScrollPositionWithSingleContext super.position, {
+    required super.to,
+    required super.duration,
+    required super.curve,
+    required this.isCurrent,
+  }) : super(from: position.pixels, vsync: position.context.vsync);
+
+  final bool Function() isCurrent;
+
+  // Only the active scroll can tick. A drag or a newer search replaces it.
+  @override
+  bool applyMoveTo(double value) => isCurrent() && super.applyMoveTo(value);
+}
+
 extension _RendererCaret on _CodeFieldRenderer {
   void _publishCaretRect() {
     if (!vscrollController.hasClients || !hscrollController.hasClients) return;
@@ -74,41 +90,93 @@ extension _RendererCaret on _CodeFieldRenderer {
     });
   }
 
-  void _scrollToLine(int line) {
+  Future<void> _animateToLine(
+    ScrollPosition position,
+    double target,
+    bool Function() isCurrent,
+  ) {
+    const duration = Duration(milliseconds: 300);
+    const curve = Curves.easeInOut;
+    if (controller.searchHighlights.isEmpty ||
+        position is! ScrollPositionWithSingleContext ||
+        (position.pixels - target).abs() <
+            position.physics.toleranceFor(position).distance) {
+      return position.animateTo(target, duration: duration, curve: curve);
+    }
+    final activity = _MatchScrollActivity(
+      position,
+      to: target,
+      duration: duration,
+      curve: curve,
+      isCurrent: isCurrent,
+    );
+    position.beginActivity(activity);
+    return activity.done;
+  }
+
+  Future<void> _scrollToLine(int line) async {
     if (line < 0 || line >= controller.lineCount) return;
 
     _unfoldAround(line);
-    if (_foldLayoutPending) {
-      // How far the view scrolls is only known once layout has the lines.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (attached) _scrollToLine(line);
-      });
-      return;
+    if (lineWrap) _lineExtent(line);
+    final selection = controller.selection;
+    final version = controller.contentVersion;
+    final highlights = controller.searchHighlights;
+    final followCaret =
+        lineWrap && controller.getLineAtOffset(selection.extentOffset) == line;
+    final position = vscrollController.position;
+    var expectedOffset = position.pixels;
+    bool isCurrent() =>
+        attached &&
+        controller.contentVersion == version &&
+        controller.selection == selection &&
+        identical(controller.searchHighlights, highlights) &&
+        vscrollController.hasClients &&
+        identical(vscrollController.position, position);
+
+    // Painting the destination can measure more wrapped lines above it.
+    // Animate once, then bound the number of layout and position corrections.
+    var animated = false;
+    for (var pass = 0; pass < 8; pass++) {
+      if (pass > 0) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!isCurrent() || position.pixels != expectedOffset) return;
+      }
+      final top = innerPadding?.top ?? 0;
+      final bottom = innerPadding?.bottom ?? 0;
+      if (_foldLayoutPending ||
+          (lineWrap && _lines.totalHeight + top + bottom > size.height)) {
+        markNeedsLayout();
+        continue;
+      }
+      final y = followCaret ? _getCaretInfo().offset.dy : _lineTop(line);
+      final viewport = position.viewportDimension;
+      final height = viewport > top + bottom
+          ? viewport - top - bottom
+          : viewport;
+      if (animated &&
+          y >= expectedOffset &&
+          y + _lineHeight <= expectedOffset + height) {
+        break;
+      }
+      final target = (y + (_lineHeight - height) / 2).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
+      if (animated) {
+        if (target == expectedOffset) break;
+        expectedOffset = target;
+        position.jumpTo(target);
+      } else {
+        animated = true;
+        expectedOffset = target;
+        await _animateToLine(position, target, isCurrent);
+        if (!isCurrent() || position.pixels != expectedOffset) return;
+        if (!followCaret) break;
+      }
     }
-
-    final targetY = _lineTop(line);
-    final targetLineHeight = _lineExtent(line);
-    final topPadding = innerPadding?.top ?? 0;
-    final bottomPadding = innerPadding?.bottom ?? 0;
-    final viewportHeight = vscrollController.position.viewportDimension;
-    final visibleHeight = max(0.0, viewportHeight - topPadding - bottomPadding);
-    final centerHeight = visibleHeight > 0 ? visibleHeight : viewportHeight;
-    final maxScroll = vscrollController.position.maxScrollExtent;
-    double scrollTarget = targetY + (targetLineHeight / 2) - (centerHeight / 2);
-
-    scrollTarget = scrollTarget.clamp(0.0, maxScroll);
-
-    vscrollController
-        .animateTo(
-          scrollTarget,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeInOut,
-        )
-        .then((_) {
-          if (!attached) return;
-          _highlightedLine = line;
-          lineHighlightController.forward(from: 0.0);
-        });
+    _highlightedLine = line;
+    lineHighlightController.forward(from: 0.0);
   }
 
   void _updateImeGeometry() {
@@ -164,15 +232,12 @@ extension _RendererCaret on _CodeFieldRenderer {
     if (comp == null || comp.displayText.isEmpty) return;
 
     final anchorLine = controller.getLineAtOffset(comp.anchor);
+    if (anchorLine < _paintLines.first || anchorLine > _paintLines.last) return;
     if (hasActiveFolds && _isLineFolded(anchorLine)) return;
 
     final viewportHeight = vscrollController.position.viewportDimension;
     final viewportWidth = hscrollController.position.viewportDimension;
     final screenYBase = _screenY(offset, _lineTop(anchorLine));
-    if (screenYBase + _lineHeight < offset.dy ||
-        screenYBase > offset.dy + viewportHeight) {
-      return;
-    }
 
     final lineStartOffset = controller.getLineStartOffset(anchorLine);
     final lineText = _lineText(anchorLine);
@@ -194,6 +259,10 @@ extension _RendererCaret on _CodeFieldRenderer {
 
     final screenX = _screenX(offset, anchorX);
     final screenY = screenYBase + rowTop;
+    if (screenY + _lineHeight < offset.dy ||
+        screenY > offset.dy + viewportHeight) {
+      return;
+    }
 
     final baseColor =
         textStyle?.color ??

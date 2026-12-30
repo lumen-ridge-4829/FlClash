@@ -328,7 +328,6 @@ class UndoRedoController extends ChangeNotifier {
       final last = undoStack.last;
       if (last.canMergeWith(operation)) {
         undoStack[undoStack.length - 1] = last.mergeWith(operation);
-        _suppressNextMerge = false;
         notifyListeners();
         return;
       }

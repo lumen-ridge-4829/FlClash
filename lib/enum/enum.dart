@@ -113,8 +113,7 @@ enum IpVersion {
 }
 
 extension GroupTypeExtension on GroupType {
-  static List<String> get valueList =>
-      GroupType.values.map((e) => e.toString().split('.').last).toList();
+  static final _byName = GroupType.values.asNameMap();
 
   bool get isComputedSelected {
     return [
@@ -124,11 +123,7 @@ extension GroupTypeExtension on GroupType {
     ].contains(this);
   }
 
-  static GroupType? getGroupType(String value) {
-    final index = GroupTypeExtension.valueList.indexOf(value);
-    if (index == -1) return null;
-    return GroupType.values[index];
-  }
+  static GroupType? getGroupType(String value) => _byName[value];
 }
 
 enum DelayTestPhase { queued, running }

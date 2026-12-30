@@ -40,21 +40,11 @@ Color _statusColor(BuildContext context, ServiceProbeStatus status) {
   };
 }
 
-(String, Color) _statusOf(
-  BuildContext context,
-  ServiceCheck? check,
-  ProbePhase phase,
-) {
+(String, Color) _statusOf(BuildContext context, ProbePhase phase) {
   final localizations = context.appLocalizations;
   final idle = context.colorScheme.onSurfaceVariant;
   if (phase == ProbePhase.probing) {
     return (localizations.loading, idle);
-  }
-  if (check != null) {
-    return (
-      _statusLabel(context, check.status),
-      _statusColor(context, check.status),
-    );
   }
   if (phase == ProbePhase.failed) {
     return (
@@ -92,7 +82,7 @@ class ServiceStatusEntry {
       _statusLabel(context, check.status),
       _statusColor(context, check.status),
     ),
-    null => _statusOf(context, null, phase),
+    null => _statusOf(context, phase),
   };
 
   Color? dotOf(BuildContext context) => switch (check) {

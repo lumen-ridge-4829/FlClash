@@ -586,12 +586,14 @@
     }
     if (!ok) return;
     button.classList.add('done');
-    const label = button.classList.contains('sha') ? button.textContent : null;
-    if (label) button.textContent = t('copied');
+    if (button.classList.contains('sha')) {
+      button.dataset.label ??= button.textContent;
+      button.textContent = t('copied');
+    }
     clearTimeout(button._reset);
     button._reset = setTimeout(() => {
       button.classList.remove('done');
-      if (label) button.textContent = label;
+      if (button.dataset.label) button.textContent = button.dataset.label;
     }, 1600);
   }
 

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:test/test.dart';
 
 import 'sources.dart';
@@ -10,24 +8,17 @@ void main() {
   test('lib, prism_ui and test give Flutter lengths in dp, not px', () {
     final offenders = <String>[];
 
-    for (final root in [...uiSourceRoots, 'test']) {
-      for (final entity in Directory(root).listSync(recursive: true)) {
-        if (entity is! File ||
-            !entity.path.endsWith('.dart') ||
-            entity.path.endsWith('.g.dart') ||
-            entity.path.contains('/generated/')) {
-          continue;
-        }
-        final lines = entity.readAsLinesSync();
-        for (var index = 0; index < lines.length; index++) {
-          final match = _pxLength.firstMatch(lines[index]);
-          if (match != null) {
-            offenders.add(
-              '${entity.path}:${index + 1} — "${match[0]}"; write Flutter '
-              'lengths in dp and spell out a physical pixel.',
-            );
-          }
-        }
+    final files = dartSources([
+      ...uiSourceRoots,
+      'test',
+    ]).where((file) => !file.path.endsWith('.g.dart'));
+    for (final (path, number, line) in sourceLines(files)) {
+      final match = _pxLength.firstMatch(line);
+      if (match != null) {
+        offenders.add(
+          '$path:$number — "${match[0]}"; write Flutter '
+          'lengths in dp and spell out a physical pixel.',
+        );
       }
     }
 

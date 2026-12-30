@@ -163,6 +163,16 @@ void main() {
     expect(testRun(), contains('test/a/b_test.dart'));
   });
 
+  test('a form change passes the issue gate test file to Node', () {
+    final result = check(['.github/ISSUE_TEMPLATE/bug_report.yml']);
+
+    expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+    expect(
+      invoked(),
+      contains('node --test .github/scripts/issue-gate.test.js'),
+    );
+  });
+
   test('a deleted generated file fails the run', () {
     write('lib/models/generated/m.g.dart');
     git(['add', '.']);

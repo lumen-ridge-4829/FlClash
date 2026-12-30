@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -29,30 +30,16 @@ UsageSample _sample(
 }
 
 class _CountBatches extends QueryInterceptor {
-  var batches = 0;
+  final sizes = <int>[];
+  final sql = <String>{};
 
   @override
   Future<void> runBatched(
     QueryExecutor executor,
     BatchedStatements statements,
   ) {
-    batches++;
-    return super.runBatched(executor, statements);
-  }
-}
-
-class _FailsASlice extends QueryInterceptor {
-  var batches = 0;
-  var failing = true;
-
-  @override
-  Future<void> runBatched(
-    QueryExecutor executor,
-    BatchedStatements statements,
-  ) {
-    if (failing && ++batches == 2) {
-      throw StateError('no disk');
-    }
+    sizes.add(statements.arguments.length);
+    sql.addAll(statements.statements);
     return super.runBatched(executor, statements);
   }
 }
@@ -89,6 +76,99 @@ void main() {
       (name: 'HK', up: 2, down: 4),
       (name: 'DIRECT', up: 1, down: 2),
     ]);
+  });
+
+  test('only new, nonempty batches contribute to both sets of keys', () async {
+    final shared = _sample(first, node: 'DIRECT');
+    final batches = [
+      (id: 1, samples: [shared, shared]),
+      (id: 2, samples: [shared]),
+      (
+        id: 3,
+        samples: [
+          shared,
+          _sample(first, direct: true, node: 'direct', up: 3),
+          _sample(first, direct: true, node: '', down: 7),
+          _sample(first, node: '', up: 0, down: 0),
+          _sample(first, node: 'direct'),
+          _sample(next, node: 'DIRECT'),
+        ],
+      ),
+      (id: 4, samples: <UsageSample>[]),
+    ];
+    await database.ingestAll(batches.take(2).toList());
+    await database.ingestAll(batches);
+    await database.ingestAll(batches.skip(1).toList());
+
+    final hours = await database.select(database.usageHours).get();
+    expect(
+      hours.map((r) => (r.day, r.hour, r.direct, r.up, r.down)),
+      unorderedEquals([
+        (20260301, 23, false, 5, 10),
+        (20260301, 23, true, 4, 9),
+        (20260302, 0, false, 1, 2),
+      ]),
+    );
+    final records = await database.select(database.usageRecords).get();
+    expect(
+      records.map((r) => (r.day, r.node, r.direct, r.up, r.down)),
+      unorderedEquals([
+        (20260301, 'DIRECT', false, 4, 8),
+        (20260301, 'DIRECT', true, 4, 9),
+        (20260301, '', false, 0, 0),
+        (20260301, 'direct', false, 1, 2),
+        (20260302, 'DIRECT', false, 1, 2),
+      ]),
+    );
+    expect(
+      await database.select(database.usageMarks).get(),
+      unorderedEquals([
+        const UsageMarkRow(name: 'batch', value: 3),
+        const UsageMarkRow(name: 'openDay', value: 20260302),
+      ]),
+    );
+  });
+
+  test('both active queries see the totals after each commit', () async {
+    final hours = StreamIterator(database.select(database.usageHours).watch());
+    final records = StreamIterator(
+      database.select(database.usageRecords).watch(),
+    );
+    addTearDown(hours.cancel);
+    addTearDown(records.cancel);
+    expect(await hours.moveNext(), isTrue);
+    expect(await records.moveNext(), isTrue);
+    expect(hours.current, isEmpty);
+    expect(records.current, isEmpty);
+
+    for (var id = 1; id <= 2; id++) {
+      await database.ingestAll([
+        (id: id, samples: [_sample(first), _sample(first)]),
+      ]);
+      expect(await hours.moveNext(), isTrue);
+      expect(await records.moveNext(), isTrue);
+      expect(hours.current.single.up, id * 2);
+      expect(records.current.single.down, id * 4);
+    }
+  });
+
+  test('each slot uses its own local offset across DST transitions', () async {
+    final slots = [
+      DateTime.utc(2026, 3, 8, 6, 30),
+      DateTime.utc(2026, 3, 8, 7, 30),
+      DateTime.utc(2026, 11, 1, 5, 30),
+      DateTime.utc(2026, 11, 1, 6, 30),
+    ];
+    await database.ingest(1, slots.map((slot) => _sample(slot)).toList());
+
+    final expected = <(int, int), int>{};
+    for (final slot in slots) {
+      final wall = slot.add(slot.toLocal().timeZoneOffset);
+      final day = wall.year * 10000 + wall.month * 100 + wall.day;
+      expected.update((day, wall.hour), (n) => n + 1, ifAbsent: () => 1);
+    }
+    final hours = await database.select(database.usageHours).get();
+    expect({for (final r in hours) (r.day, r.hour): r.up}, expected);
   });
 
   test('days and rankings follow the local day of the slot', () async {
@@ -282,46 +362,65 @@ void main() {
   });
 
   test(
-    'a batch of many entries is stored a slice at a time, and adds up',
+    'each distinct key is written once in bounded, parameterized batches',
     () async {
       final counting = _CountBatches();
       await database.close();
       database = UsageDatabase(NativeDatabase.memory().interceptWith(counting));
-      final samples = [
-        for (var i = 0; i < usageIngestSlice * 3 + 1; i++)
-          _sample(first, domain: 'site${i % 7}.example.com', up: 1, down: 2),
-      ];
+      const hosts = usageIngestSlice * 3 + 1;
+      await database.ingestAll([
+        for (var id = 1; id <= 2; id++)
+          (
+            id: id,
+            samples: [
+              for (var i = 0; i < hosts; i++)
+                _sample(first, host: 'h$i.example.com', up: i, down: id),
+            ],
+          ),
+      ]);
 
-      await database.ingest(1, samples);
-
-      expect(counting.batches, 4);
-      final hours = await database.hours(20260301);
-      expect(
-        hours.values.fold<int>(0, (sum, hour) => sum + hour.up),
-        samples.length,
-      );
+      expect(counting.sql, hasLength(2));
+      expect(counting.sizes, everyElement(lessThanOrEqualTo(usageIngestSlice)));
+      expect(counting.sizes.reduce((a, b) => a + b), hosts + 1);
+      expect(await database.hours(20260301), {
+        23: const UsageSum(proxyUp: hosts * (hosts - 1), proxyDown: hosts * 3),
+      });
     },
   );
 
   test('a batch whose later slice fails leaves nothing, so its retry counts '
       'it once', () async {
-    final failing = _FailsASlice();
-    await database.close();
-    database = UsageDatabase(NativeDatabase.memory().interceptWith(failing));
+    await database.customStatement(
+      'CREATE TRIGGER no_room BEFORE INSERT ON usage_records '
+      'WHEN NEW.host = \'h550.example.com\' '
+      'BEGIN SELECT RAISE(ABORT, \'no room\'); END',
+    );
     final samples = [
-      for (var i = 0; i < usageIngestSlice + 1; i++)
-        _sample(first, host: 'h$i.example.com'),
+      for (var i = 0; i < 600; i++)
+        _sample(first, host: 'h$i.example.com', up: i),
     ];
 
-    await expectLater(database.ingest(1, samples), throwsA(isA<StateError>()));
-    expect(await database.hours(20260301), isEmpty);
-    failing.failing = false;
+    await expectLater(
+      database.ingest(1, samples),
+      throwsA(predicate<Object>((e) => e.toString().contains('no room'))),
+    );
+    expect(await database.select(database.usageHours).get(), isEmpty);
+    expect(await database.select(database.usageRecords).get(), isEmpty);
+    expect(await database.select(database.usageMarks).get(), isEmpty);
+    await database.customStatement('DROP TRIGGER no_room');
+    await database.ingest(1, samples);
     await database.ingest(1, samples);
 
-    final hours = await database.hours(20260301);
+    expect(await database.hours(20260301), {
+      23: const UsageSum(proxyUp: 179700, proxyDown: 1200),
+    });
+    final records = await database.select(database.usageRecords).get();
     expect(
-      hours.values.fold<int>(0, (sum, hour) => sum + hour.up),
-      samples.length,
+      records.map((r) => (r.app, r.domain, r.host, r.node, r.up, r.down)),
+      unorderedEquals([
+        for (final s in samples)
+          (s.app, s.domain, s.host, s.node, s.up, s.down),
+      ]),
     );
   });
 

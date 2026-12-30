@@ -44,6 +44,12 @@ class MitmModulesDao extends DatabaseAccessor<Database>
     with _$MitmModulesDaoMixin {
   MitmModulesDao(super.attachedDatabase);
 
+  Stream<int> remoteIds() => mitmModules._remoteIds(
+    mitmModules.id,
+    mitmModules.url,
+    mitmModules.order,
+  );
+
   Selectable<MitmModule> query() {
     return mitmModules.readable(
       (row) => row.toMitmModule(),

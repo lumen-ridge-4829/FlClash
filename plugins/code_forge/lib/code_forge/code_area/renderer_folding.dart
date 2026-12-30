@@ -358,7 +358,7 @@ extension _RendererFolding on _CodeFieldRenderer {
     return endLine > lineIndex ? endLine : null;
   }
 
-  FoldRange? _getOrComputeFoldRange(int lineIndex) {
+  FoldRange? _getFoldRangeAtLine(int lineIndex) {
     if (_foldRanges.containsKey(lineIndex)) {
       return _foldRanges[lineIndex];
     }
@@ -518,9 +518,6 @@ extension _RendererFolding on _CodeFieldRenderer {
     _bracketCache[pos] = result;
     return result;
   }
-
-  FoldRange? _getFoldRangeAtLine(int lineIndex) =>
-      _getOrComputeFoldRange(lineIndex);
 }
 
 extension on FoldRange {

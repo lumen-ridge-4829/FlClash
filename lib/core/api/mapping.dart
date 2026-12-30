@@ -93,13 +93,32 @@ CoreMemoryStats memoryOf(CoreStats stats) => CoreMemoryStats(
   tun: stats.tun,
 );
 
-Log logOf(LogEntry entry) => Log(
+Log logOf(LogEntry entry) => _logWithTime(entry, _logTime(entry.time));
+
+List<Log> logsOf(List<LogEntry> entries) {
+  int? previousSecond;
+  late String dateTime;
+  return List.generate(entries.length, (index) {
+    final entry = entries[index];
+    final ms = entry.time;
+    final second = ms < 0 ? (ms - 999) ~/ 1000 : ms ~/ 1000;
+    if (second != previousSecond) {
+      dateTime = _logTime(ms);
+      previousSecond = second;
+    }
+    return _logWithTime(entry, dateTime);
+  }, growable: false);
+}
+
+String _logTime(int ms) => DateTime.fromMillisecondsSinceEpoch(ms).showFull;
+
+Log _logWithTime(LogEntry entry, String dateTime) => Log(
   logLevel: LogLevel.values.firstWhere(
     (level) => level.name == entry.level,
     orElse: () => LogLevel.info,
   ),
   payload: entry.text,
-  dateTime: DateTime.fromMillisecondsSinceEpoch(entry.time).showFull,
+  dateTime: dateTime,
 );
 
 DnsQuery dnsQueryOf(DnsEntry entry) => DnsQuery(

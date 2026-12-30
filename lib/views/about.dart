@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/release_asset.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -64,6 +65,12 @@ class AboutView extends ConsumerWidget {
         _buildLinkItem(
           leading: buildLeading(AppGlyphs.code),
           title: appLocalizations.project,
+          url: 'https://github.com/$releaseRepository',
+          label: 'github.com/$releaseRepository',
+        ),
+        _buildLinkItem(
+          leading: buildLeading(AppGlyphs.link),
+          title: appLocalizations.originalProject,
           url: 'https://github.com/$repository',
           label: 'github.com/$repository',
         ),

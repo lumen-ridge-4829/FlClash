@@ -27,8 +27,6 @@ extension _RendererHighlights on _CodeFieldRenderer {
   }
 
   (int?, int?) _getBracketPairAtCursor() {
-    if (_suspendBracketHighlight) return (null, null);
-
     final cursorOffset = controller.selection.extentOffset;
     final textLength = controller.length;
     const bracketChars = '{}[]()';
@@ -129,18 +127,12 @@ extension _RendererHighlights on _CodeFieldRenderer {
 
   // Each visible line walks its shown text once for the matches in it,
   // however many a long line holds.
-  void _drawSearchHighlights(
-    Canvas canvas,
-    Offset offset,
-    int firstVisibleLine,
-    int lastVisibleLine,
-  ) {
+  void _drawSearchHighlights(Canvas canvas, Offset offset) {
     final highlights = controller.searchHighlights;
     if (highlights.isEmpty) return;
     final current = Paint()..color = const Color(0xFF01A2FF);
     final other = Paint()..color = const Color.fromARGB(163, 72, 215, 255);
     for (final line in _paintLines) {
-      if (line < firstVisibleLine || line > lastVisibleLine) continue;
       final text = _lineText(line);
       final paragraph = _paragraphFor(line);
       final slice = _sliceInView(line, text, paragraph);
@@ -247,14 +239,12 @@ extension _RendererHighlights on _CodeFieldRenderer {
       startLine,
       endLine,
       selectionPaint,
-      markEmptyLines: true,
     );
 
     _updateSelectionHandleRects(offset, start, end, startLine, endLine);
   }
 
-  // [markEmptyLines] gives a line the range crosses without covering any of
-  // its text a short block at its end, so the line break reads as selected.
+  // A short block at the end of a line marks a selected line break.
   void _drawRangeRows(
     Canvas canvas,
     Offset offset,
@@ -262,9 +252,8 @@ extension _RendererHighlights on _CodeFieldRenderer {
     int end,
     int startLine,
     int endLine,
-    Paint paint, {
-    bool markEmptyLines = false,
-  }) {
+    Paint paint,
+  ) {
     for (final line in _paintLines) {
       if (line < startLine || line > endLine) continue;
 
@@ -284,7 +273,7 @@ extension _RendererHighlights on _CodeFieldRenderer {
           utf16End,
           paint,
         );
-      } else if (markEmptyLines && line < endLine) {
+      } else if (line < endLine) {
         final lineEnd = _selectionHandleAnchor(offset, line, start - lineStart);
         canvas.drawRect(lineEnd & Size(8, _lineHeight), paint);
       }

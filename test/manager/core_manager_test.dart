@@ -923,10 +923,7 @@ void main() {
     ]);
     await tester.pump();
 
-    expect(
-      container.read(logsProvider).list.map((log) => log.payload),
-      contains('hello'),
-    );
+    expect(container.read(logsProvider).list.single.payload, 'hello');
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -938,23 +935,22 @@ void main() {
         .read(appSettingProvider.notifier)
         .update((state) => state.copyWith(openLogs: true));
     await tester.pump();
-    container.read(logsProvider.notifier).value = FixedList(3);
-    final batches = <List<String>>[];
-    container.listen(logsProvider, (_, logs) {
-      batches.add([for (final log in logs.list) log.payload]);
-    });
+    final batches = <List<Log>>[];
+    container.listen(logsProvider, (_, logs) => batches.add(logs.list));
 
     harness.feeds.logs
       ..add(const [])
       ..add([
-        for (var i = 1; i <= 5; i++)
-          LogEntry(level: 'info', time: i, text: 'line $i'),
+        for (var i = 1; i <= 1026; i++)
+          LogEntry(level: 'info', time: i ~/ 2, text: 'line $i'),
       ]);
     await tester.pump();
 
-    expect(batches, [
-      ['line 3', 'line 4', 'line 5'],
+    final logs = batches.single;
+    expect(logs.map((log) => log.payload), [
+      for (var i = 3; i <= 1026; i++) 'line $i',
     ]);
+    expect(logs.last.dateTime, same(logs.first.dateTime));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2388,9 +2384,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('non-geo Core errors retain global notifications', (
-    tester,
-  ) async {
+  testWidgets('core errors throttle banners across batches', (tester) async {
     final harness = _harness();
     final container = await _pumpConnected(tester, harness);
     container
@@ -2398,13 +2392,19 @@ void main() {
         .update((state) => state.copyWith(openLogs: true));
     await tester.pump();
 
-    harness.feeds.logs.add(const [
-      LogEntry(level: 'error', time: 1, text: 'core failure'),
-    ]);
-    await tester.pump();
-    await tester.pump();
+    void send(String text) =>
+        harness.feeds.logs.add([LogEntry(level: 'error', time: 1, text: text)]);
 
+    send('core failure');
+    await tester.pumpAndSettle();
     expect(find.text('core failure'), findsOneWidget);
+    send('throttled');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    send('next error');
+    await tester.pumpAndSettle();
+    expect(find.text('throttled'), findsNothing);
+    expect(find.text('next error'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));

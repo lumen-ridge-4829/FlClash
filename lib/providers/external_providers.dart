@@ -54,3 +54,33 @@ class _ProviderRefreshes {
     return true;
   }
 }
+
+@Riverpod(keepAlive: true)
+class Providers extends _$Providers with AutoDisposeNotifierMixin {
+  final _refreshes = _ProviderRefreshes();
+
+  @override
+  List<ExternalProvider> build() => [];
+
+  void setProvider(ExternalProvider? provider) =>
+      update((rows) => _refreshes.replace(rows, provider, _refreshes.begin()));
+
+  Future<void> syncProviders({
+    ExternalProviderKey? target,
+    bool Function()? isCurrent,
+  }) async {
+    final api = ref.read(coreHandlerProvider).api;
+    final session = api.readySession;
+    final request = _refreshes.begin();
+    final allowed = isCurrent ?? () => true;
+    bool current() => ref.mounted && session == api.readySession && allowed();
+    if (target != null && target.canLookup(value)) {
+      final row = await api.getExternalProvider(target.name);
+      if (!current()) return;
+      if (row?.providerKey != target) return syncProviders(isCurrent: allowed);
+      return update((rows) => _refreshes.replace(rows, row, request));
+    }
+    final rows = await api.getExternalProviders();
+    if (current() && _refreshes.acceptList(rows, request)) value = rows;
+  }
+}

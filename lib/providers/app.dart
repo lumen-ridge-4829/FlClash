@@ -245,36 +245,6 @@ class RequestCount extends _$RequestCount with AutoDisposeNotifierMixin {
 }
 
 @Riverpod(keepAlive: true)
-class Providers extends _$Providers with AutoDisposeNotifierMixin {
-  final _refreshes = _ProviderRefreshes();
-
-  @override
-  List<ExternalProvider> build() => [];
-
-  void setProvider(ExternalProvider? provider) =>
-      update((rows) => _refreshes.replace(rows, provider, _refreshes.begin()));
-
-  Future<void> syncProviders({
-    ExternalProviderKey? target,
-    bool Function()? isCurrent,
-  }) async {
-    final api = ref.read(coreHandlerProvider).api;
-    final session = api.readySession;
-    final request = _refreshes.begin();
-    final allowed = isCurrent ?? () => true;
-    bool current() => ref.mounted && session == api.readySession && allowed();
-    if (target != null && target.canLookup(value)) {
-      final row = await api.getExternalProvider(target.name);
-      if (!current()) return;
-      if (row?.providerKey != target) return syncProviders(isCurrent: allowed);
-      return update((rows) => _refreshes.replace(rows, row, request));
-    }
-    final rows = await api.getExternalProviders();
-    if (current() && _refreshes.acceptList(rows, request)) value = rows;
-  }
-}
-
-@Riverpod(keepAlive: true)
 class Packages extends _$Packages with AutoDisposeNotifierMixin {
   @override
   List<Package> build() {
@@ -483,37 +453,48 @@ class Groups extends _$Groups with AutoDisposeNotifierMixin {
 @Riverpod(keepAlive: true)
 class DelayDataSource extends _$DelayDataSource with AutoDisposeNotifierMixin {
   DelayMap? _owned;
-  DelayMap? _published;
 
   @override
-  DelayMap build() {
-    return {};
+  DelayMap build() => {};
+
+  @override
+  set value(DelayMap next) {
+    _owned = null;
+    state = next;
   }
+
+  DelayMap get _mutable => _owned ??= {
+    for (final entry in state.entries) entry.key: {...entry.value},
+  };
+
+  DelayMap get liveView => UnmodifiableMapView(_mutable);
 
   void setDelay(Delay delay) => setDelays([delay]);
 
   /// Publishes a live view, so a dependent that keeps the map must copy it.
   void setDelays(Iterable<Delay> delays) {
-    final delayMap = _ownedDelayMap();
+    final delayMap = _mutable;
     var changed = false;
     for (final delay in delays) {
       if (delayMap[delay.url]?[delay.name] == delay.value) continue;
       (delayMap[delay.url] ??= {})[delay.name] = delay.value;
       changed = true;
     }
-    if (changed) {
-      value = _published = UnmodifiableMapView(delayMap);
-    }
+    if (changed) state = UnmodifiableMapView(delayMap);
   }
 
-  DelayMap _ownedDelayMap() {
-    final owned = _owned;
-    if (owned != null && identical(state, _published)) {
-      return owned;
+  void removeDelays(Iterable<(String, String)> keys) {
+    if (keys.isEmpty) return;
+    final delayMap = _mutable;
+    var changed = false;
+    for (final (url, name) in keys) {
+      final bucket = delayMap[url];
+      if (bucket == null || !bucket.containsKey(name)) continue;
+      bucket.remove(name);
+      if (bucket.isEmpty) delayMap.remove(url);
+      changed = true;
     }
-    return _owned = {
-      for (final entry in state.entries) entry.key: {...entry.value},
-    };
+    if (changed) state = UnmodifiableMapView(delayMap);
   }
 }
 

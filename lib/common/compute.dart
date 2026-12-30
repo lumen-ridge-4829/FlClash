@@ -14,9 +14,7 @@ List<Group> computeSort({
   required String defaultTestUrl,
 }) {
   return switch (sortType) {
-    ProxiesSortType.none => [
-      for (final group in groups) group.copyWith(all: group.all),
-    ],
+    ProxiesSortType.none => List.of(groups),
     ProxiesSortType.name => [
       for (final group in groups)
         group.copyWith(all: fastSortProxiesByName(group.all)),

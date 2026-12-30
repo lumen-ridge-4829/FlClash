@@ -200,22 +200,6 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
     NestedFormSheet.bindSave(context, _handleSave);
   }
 
-  Widget _buildItem({
-    required String title,
-    TextStyle? titleStyle,
-    Widget? trailing,
-    bool? invalid,
-    final VoidCallback? onPressed,
-  }) {
-    return FormRow(
-      invalid: invalid ?? false,
-      onPressed: onPressed,
-      title: title,
-      titleStyle: titleStyle,
-      trailing: trailing,
-    );
-  }
-
   Future<void> _handleSelectedType() async {
     final res = await Navigator.of(context).push(
       PagedSheetRoute(
@@ -246,7 +230,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
   }
 
   Widget _buildTypeItem(RuleAction action) {
-    return _buildItem(
+    return FormRow(
       title: context.appLocalizations.proxyType,
       onPressed: () {
         _handleSelectedType();
@@ -290,7 +274,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
       },
       hintText: appLocalizations.inputRuleContent,
     );
-    return _buildItem(
+    return FormRow(
       invalid: payloadError != null,
       title: appLocalizations.content,
       trailing: Row(
@@ -345,7 +329,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
     final foregroundColor = invalid
         ? context.colorScheme.error
         : context.colorScheme.onSurfaceVariant;
-    return _buildItem(
+    return FormRow(
       invalid: invalid,
       title: appLocalizations.ruleSet,
       onPressed: _handleSelectedRuleProvider,
@@ -441,7 +425,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
         final foregroundColor = invalid
             ? context.colorScheme.error
             : context.colorScheme.onSurfaceVariant;
-        return _buildItem(
+        return FormRow(
           invalid: invalid,
           title: appLocalizations.splitStrategy,
           onPressed: _handleSelectedTarget,
@@ -477,7 +461,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
   Widget _buildNoResolveItem(bool noResolve, bool src) {
     final appLocalizations = context.appLocalizations;
     // The core turns no-resolve on with src, so the switch cannot disagree.
-    return _buildItem(
+    return FormRow(
       title: appLocalizations.noResolveHostname,
       trailing: Switch(
         value: noResolve || src,
@@ -494,7 +478,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
 
   Widget _buildSrcItem(bool src) {
     final appLocalizations = context.appLocalizations;
-    return _buildItem(
+    return FormRow(
       title: appLocalizations.matchSourceIp,
       trailing: Switch(
         value: src,
@@ -566,7 +550,7 @@ class _AddOrEditRuleViewState extends ConsumerState<_AddOrEditRuleView> {
             title: appLocalizations.action,
             items: [
               if (rule.id != -1)
-                _buildItem(
+                FormRow(
                   title: appLocalizations.delete,
                   titleStyle: TextStyle(color: context.colorScheme.error),
                   onPressed: () {

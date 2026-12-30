@@ -108,6 +108,27 @@ void main() {
       expect(_labels(_complete(direct)), isNot(contains('server')));
     });
 
+    test('offers a hash key only for hashing load balancers', () {
+      const group = 'proxy-groups:\n  - type: load-balance\n    strategy: ';
+      List<String> keys(String strategy) =>
+          _labels(_complete('$group$strategy\n    hash|'));
+
+      expect(keys('round-robin'), isNot(contains('hash-key')));
+      expect(keys('consistent-hashing'), contains('hash-key'));
+      expect(keys('sticky-sessions'), contains('hash-key'));
+    });
+
+    test('fallback groups only complete common fields in quick edit', () {
+      List<String> keys(String type, String prefix) => _labels(
+        _complete('type: $type\n$prefix|', schema: EditorSchema.proxyGroup),
+      );
+
+      expect(keys('fallback', 'strat'), isNot(contains('strategy')));
+      expect(keys('fallback', 'inter'), contains('interval'));
+      expect(keys('load-balance', 'strat'), contains('strategy'));
+      expect(keys('url-test', 'tol'), contains('tolerance'));
+    });
+
     test('completes the dns and rematch outbounds and ShadowTLS', () {
       expect(
         _labels(_complete('proxies:\n  - name: a\n    type: rem|')),

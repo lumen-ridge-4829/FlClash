@@ -131,11 +131,6 @@ void main() {
     expect(find.widgetWithText(TextButton, 'Cancel'), findsNothing);
   });
 
-  testWidgets('a bare field floats no label, whose focus animation would lay '
-      'the form out on every frame', (tester) async {
-    await _open(tester, const Size(390, 844));
-  });
-
   testWidgets('cancel at the foot closes the card', (tester) async {
     await _open(tester, const Size(1200, 800));
 

@@ -977,59 +977,6 @@ abstract class _$RequestCount extends $Notifier<int> {
   }
 }
 
-@ProviderFor(Providers)
-final providersProvider = ProvidersProvider._();
-
-final class ProvidersProvider
-    extends $NotifierProvider<Providers, List<ExternalProvider>> {
-  ProvidersProvider._()
-    : super(
-        from: null,
-        argument: null,
-        retry: null,
-        name: r'providersProvider',
-        isAutoDispose: false,
-        dependencies: null,
-        $allTransitiveDependencies: null,
-      );
-
-  @override
-  String debugGetCreateSourceHash() => _$providersHash();
-
-  @$internal
-  @override
-  Providers create() => Providers();
-
-  /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(List<ExternalProvider> value) {
-    return $ProviderOverride(
-      origin: this,
-      providerOverride: $SyncValueProvider<List<ExternalProvider>>(value),
-    );
-  }
-}
-
-String _$providersHash() => r'48e3867c90299123766a0e2dcb172e5aad18692d';
-
-abstract class _$Providers extends $Notifier<List<ExternalProvider>> {
-  List<ExternalProvider> build();
-  @$mustCallSuper
-  @override
-  WhenComplete runBuild() {
-    final ref =
-        this.ref as $Ref<List<ExternalProvider>, List<ExternalProvider>>;
-    final element =
-        ref.element
-            as $ClassProviderElement<
-              AnyNotifier<List<ExternalProvider>, List<ExternalProvider>>,
-              List<ExternalProvider>,
-              Object?,
-              Object?
-            >;
-    return element.handleCreate(ref, build);
-  }
-}
-
 @ProviderFor(Packages)
 final packagesProvider = PackagesProvider._();
 
@@ -2130,7 +2077,7 @@ final class DelayDataSourceProvider
   }
 }
 
-String _$delayDataSourceHash() => r'20978faefa914af4ddfdbf5811d188aa3c90d7bd';
+String _$delayDataSourceHash() => r'b440a9e9b2899a59e149fbdec1d2583a55617e4b';
 
 abstract class _$DelayDataSource extends $Notifier<DelayMap> {
   DelayMap build();
@@ -2980,6 +2927,59 @@ abstract class _$CurrentSSID extends $Notifier<String?> {
             as $ClassProviderElement<
               AnyNotifier<String?, String?>,
               String?,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+@ProviderFor(Providers)
+final providersProvider = ProvidersProvider._();
+
+final class ProvidersProvider
+    extends $NotifierProvider<Providers, List<ExternalProvider>> {
+  ProvidersProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'providersProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$providersHash();
+
+  @$internal
+  @override
+  Providers create() => Providers();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(List<ExternalProvider> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<List<ExternalProvider>>(value),
+    );
+  }
+}
+
+String _$providersHash() => r'48e3867c90299123766a0e2dcb172e5aad18692d';
+
+abstract class _$Providers extends $Notifier<List<ExternalProvider>> {
+  List<ExternalProvider> build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref =
+        this.ref as $Ref<List<ExternalProvider>, List<ExternalProvider>>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<List<ExternalProvider>, List<ExternalProvider>>,
+              List<ExternalProvider>,
               Object?,
               Object?
             >;

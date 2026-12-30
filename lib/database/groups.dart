@@ -174,6 +174,25 @@ class ProxyGroupsDao extends DatabaseAccessor<Database>
         (index, item) => item.toCompanion(null, keys[index]),
       ),
     );
+    // A batch cannot read the merged rows back into Dart. Fractional indexing
+    // prefixes a one-digit integer with 'a', a two-digit one with 'b', etc.
+    for (final id in proxyGroups.map((group) => group.profileId!).toSet()) {
+      batch.customStatement(
+        '''
+        WITH ranked AS (
+          SELECT id, row_number() OVER (ORDER BY "order" NULLS LAST, id) AS pos
+          FROM proxy_groups WHERE profile_id = ?1
+        )
+        UPDATE proxy_groups
+        SET "order" = char(unicode('a') + length(pos) - 1) || pos
+        FROM ranked WHERE proxy_groups.id = ranked.id AND EXISTS (
+          SELECT 1 FROM proxy_groups WHERE profile_id = ?1
+          GROUP BY "order" HAVING count(*) > 1 OR "order" IS NULL
+        )
+      ''',
+        [id],
+      );
+    }
   }
 }
 

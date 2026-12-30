@@ -142,18 +142,20 @@ class ProfilesAction extends _$ProfilesAction {
     );
   }
 
-  bool _updatingAll = false;
+  Set<String>? _skippedInBatch;
   final _refreshes = <int, _ProfileRefresh>{};
 
   Future<void> updateProfiles() async {
-    if (_updatingAll) return;
-    _updatingAll = true;
+    if (_skippedInBatch != null) return;
+    final skipped = _skippedInBatch = {
+      ...ref.read(backupActionProvider.notifier)._restoring,
+    };
     final loading = loadingProvider(LoadingTag.profilesRefresh);
     ref.read(loading.notifier).start();
     final failures = <UpdatingMessage>[];
     final pool = TaskPool(_maxManualDownloads);
     Future<void> update(Profile profile) async {
-      if (!ref.mounted) return;
+      if (!ref.mounted || skipped.contains(profile.updatingKey)) return;
       final latest = ref.read(profilesProvider).getProfile(profile.id);
       if (latest == null || latest.lastUpdateDate != profile.lastUpdateDate) {
         return;
@@ -176,7 +178,7 @@ class ProfilesAction extends _$ProfilesAction {
           if (profile.type == ProfileType.url) pool.run(() => update(profile)),
       ]);
     } finally {
-      _updatingAll = false;
+      _skippedInBatch = null;
       if (ref.mounted) unawaited(ref.read(loading.notifier).stop());
     }
     if (ref.mounted) dialogs.showFailures(failures);
@@ -215,6 +217,8 @@ class ProfilesAction extends _$ProfilesAction {
   }) async {
     if (ifMissing && await (await profile.file).exists()) return;
     if (!ref.mounted) return;
+    final backup = ref.read(backupActionProvider.notifier);
+    if (backup._restoring.contains(profile.updatingKey)) return;
     final latest = ref.read(profilesProvider).getProfile(profile.id);
     if (latest == null ||
         latest.url != profile.url ||
@@ -245,23 +249,24 @@ class ProfilesAction extends _$ProfilesAction {
     UpdatingKeys keys,
   ) async {
     final profile = refresh.profile;
-    bool isCurrent() =>
+    bool active() =>
         ref.mounted &&
         _refreshes[profile.id] == refresh &&
-        keys.isActive(profile.updatingKey, refresh.operation) &&
-        refresh.matches(ref.read(profilesProvider).getProfile(profile.id));
+        keys.isActive(profile.updatingKey, refresh.operation);
     try {
       final updated = await profile.refresh(
         validate: _validateProfile,
-        accept: isCurrent,
+        accept: () =>
+            active() &&
+            refresh.matches(ref.read(profilesProvider).getProfile(profile.id)),
       );
-      if (!ref.mounted) return;
+      if (!active()) return;
       final latest = ref.read(profilesProvider).getProfile(profile.id);
       if (latest == null) {
         await clearEffect(profile.id);
         return;
       }
-      if (updated == null || !isCurrent()) return;
+      if (updated == null || !refresh.matches(latest)) return;
       final saved = latest.copyWith(
         label: latest.label.takeFirstValid([updated.label]),
         subscriptionInfo: updated.subscriptionInfo,

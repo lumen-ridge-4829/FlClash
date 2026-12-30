@@ -153,7 +153,7 @@ core-test: ## cargo test --workspace, with the app-tree contract tests required,
 		$(CARGO) test -p $$crate --no-default-features || exit 1; done
 
 core-sent-config: ## Load the config each platform sends with concord -t
-	env -u all_proxy dart tool/check_sent_config.dart
+	env -u all_proxy -u ALL_PROXY dart tool/check_sent_config.dart
 
 core-gate: core-check core-test core-sent-config ## The full Concord gate: also deny, fuzz, release build and size budget
 	cd concord && $(CARGO) deny check
