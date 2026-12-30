@@ -597,7 +597,7 @@ final class UsageAllProvider
   }
 }
 
-String _$usageAllHash() => r'f30b28ced38d3c662f8dbfbd0eb4439833808c95';
+String _$usageAllHash() => r'5310626a071e67d6b21d39efad65d0f9a3c669db';
 
 final class UsageAllFamily extends $Family
     with
