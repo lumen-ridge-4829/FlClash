@@ -63,10 +63,10 @@ ExternalProvider _provider(
   );
 }
 
-ProviderInfo _info(String name, {String path = ''}) {
+ProviderInfo _info(String name, {String path = '', bool rule = false}) {
   return ProviderInfo(
     name: name,
-    type: ProviderKindDto.proxy,
+    type: rule ? ProviderKindDto.rule : ProviderKindDto.proxy,
     vehicleType: 'HTTP',
     count: 3,
     path: path,
@@ -555,15 +555,14 @@ void main() {
       _provider('proxy-a'),
       _provider('rule-a', type: 'Rule'),
     ]);
-    final completer = Completer<void>();
-    when(
-      () => mocks.api.updateProvider('proxy-a'),
-    ).thenAnswer((_) => completer.future);
-    when(() => mocks.api.updateProvider('rule-a')).thenAnswer((_) async {});
-    when(() => mocks.api.provider(any())).thenAnswer(
-      (invocation) async =>
-          _info(invocation.positionalArguments.first as String),
-    );
+    final api = mocks.api;
+    final done = Completer<void>();
+    when(() => api.updateProvider('proxy-a')).thenAnswer((_) => done.future);
+    when(() => api.updateProvider('rule-a')).thenAnswer((_) async {});
+    when(() => api.provider(any())).thenAnswer((call) async {
+      final name = call.positionalArguments.single as String;
+      return _info(name, rule: name == 'rule-a');
+    });
     await pump(tester, container);
 
     await tester.tap(find.byGlyph(AppGlyphs.sync));
@@ -583,14 +582,15 @@ void main() {
     await tester.tap(find.byTooltip(currentAppLocalizations.update));
     await tester.pump();
 
-    completer.complete();
+    done.complete();
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 700));
 
     expect(find.byType(ActivityIndicator), findsNothing);
     expect(find.byGlyph(AppGlyphs.sync), findsOne);
-    verify(() => mocks.api.updateProvider('proxy-a')).called(1);
-    verify(() => mocks.api.updateProvider('rule-a')).called(1);
+    verify(() => api.updateProvider('proxy-a')).called(1);
+    verify(() => api.updateProvider('rule-a')).called(1);
+    verifyNever(api.providers);
   });
 
   testWidgets('the header action classifies Core request failures', (

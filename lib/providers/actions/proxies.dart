@@ -291,6 +291,7 @@ class ProxiesAction extends _$ProxiesAction {
     ExternalProvider provider, {
     bool showLoading = false,
   }) async {
+    final session = _core.api.readySession;
     final operation = showLoading
         ? ref
               .read(updatingKeysProvider.notifier)
@@ -304,10 +305,13 @@ class ProxiesAction extends _$ProxiesAction {
       if (ruleSet != null) {
         await clashProvidersAction.syncRemote(ruleSet);
       }
+      if (session != _core.api.readySession) return;
       await _core.api.updateProvider(provider.name);
-      ref
-          .read(providersProvider.notifier)
-          .setProvider(await _core.api.getExternalProvider(provider.name));
+      if (session == _core.api.readySession) {
+        await ref
+            .read(providersProvider.notifier)
+            .syncProviders(target: provider.providerKey);
+      }
     } finally {
       if (operation != null) {
         ref
@@ -322,6 +326,7 @@ class ProxiesAction extends _$ProxiesAction {
     String data, {
     bool showLoading = false,
   }) async {
+    final session = _core.api.readySession;
     final operation = showLoading
         ? ref
               .read(updatingKeysProvider.notifier)
@@ -329,9 +334,11 @@ class ProxiesAction extends _$ProxiesAction {
         : null;
     try {
       await _core.api.sideLoadProvider(provider.name, data);
-      ref
-          .read(providersProvider.notifier)
-          .setProvider(await _core.api.getExternalProvider(provider.name));
+      if (session == _core.api.readySession) {
+        await ref
+            .read(providersProvider.notifier)
+            .syncProviders(target: provider.providerKey);
+      }
     } finally {
       if (operation != null) {
         ref

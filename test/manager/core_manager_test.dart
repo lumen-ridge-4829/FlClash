@@ -35,6 +35,7 @@ import '../helpers/test_profiles.dart';
 import '../helpers/test_app.dart';
 
 part 'core_manager_batches.dart';
+part 'core_manager_refreshes.dart';
 
 const _nullProfileSetupState = SetupState(
   profileId: null,
@@ -1885,9 +1886,8 @@ void main() {
     container.read(providersProvider.notifier).value = [provider(1)];
     final api = harness.mocks.api;
     clearInteractions(api);
-    when(
-      () => api.provider('sub'),
-    ).thenAnswer((_) async => _providerInfo('sub', 5));
+    final refreshed = _providerInfo('sub', 5);
+    when(() => api.provider('sub')).thenAnswer((_) async => refreshed);
 
     harness.feeds.events.add(const [
       ResourceUpdateEvent(

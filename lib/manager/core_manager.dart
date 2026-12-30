@@ -289,7 +289,7 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   void _onEvents(List<CoreEventDto> events) {
     List<Delay>? delays;
-    Set<String>? loaded;
+    Set<ExternalProviderKey>? loaded;
     var resynced = false;
     for (final (index, event) in events.indexed) {
       switch (event) {
@@ -320,17 +320,15 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
         case ResourceUpdateEvent(kind: ResourceKind.mitmModule):
           ref.invalidate(mitmModuleStatusProvider);
         case ResourceUpdateEvent(
-          kind: ResourceKind.proxyProvider,
-          :final name,
-          phase: ResourcePhase.updated,
-        ):
-          _reloadConfigWarnings();
-          (loaded ??= {}).add(name);
-        case ResourceUpdateEvent(
+          :final kind,
           :final name,
           phase: ResourcePhase.updated || ResourcePhase.unchanged,
         ):
-          (loaded ??= {}).add(name);
+          final proxy = kind == ResourceKind.proxyProvider;
+          if (proxy && event.phase == ResourcePhase.updated) {
+            _reloadConfigWarnings();
+          }
+          (loaded ??= {}).add((name: name, type: proxy ? 'Proxy' : 'Rule'));
         case ResourceUpdateEvent():
           break;
         case final StateChangedEvent event:
@@ -459,15 +457,17 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
   _ProviderSession get _providerSession =>
       (_feeds['events'], _core.api.readySession);
 
-  void _refreshProviders([Set<String>? names]) {
+  void _refreshProviders([Set<ExternalProviderKey>? keys]) {
     final session = _providerSession;
     if (_listingProviders == session) {
       _listAgain = true;
       return;
     }
-    if (names != null && names.length < 4) {
-      for (final name in names) {
-        unawaited(_onLoaded(name, session));
+    if (keys != null &&
+        keys.length < 4 &&
+        keys.map((key) => key.name).toSet().length == keys.length) {
+      for (final key in keys) {
+        unawaited(_onLoaded(key, session));
       }
       return;
     }
@@ -489,14 +489,17 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
     if (_listingProviders == session) _listingProviders = null;
   }
 
-  Future<void> _onLoaded(String name, _ProviderSession session) async {
-    final providers = ref.read(providersProvider.notifier);
-    final request = providers.beginRefresh();
+  Future<void> _onLoaded(
+    ExternalProviderKey key,
+    _ProviderSession session,
+  ) async {
     try {
-      final provider = await _core.api.getExternalProvider(name);
-      if (mounted && _providerSession == session) {
-        providers.setProvider(provider, request: request);
-      }
+      await ref
+          .read(providersProvider.notifier)
+          .syncProviders(
+            target: key,
+            isCurrent: () => mounted && _providerSession == session,
+          );
     } catch (error) {
       _providerError(error);
     }

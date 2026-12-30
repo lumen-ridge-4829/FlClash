@@ -248,30 +248,29 @@ class RequestCount extends _$RequestCount with AutoDisposeNotifierMixin {
 class Providers extends _$Providers with AutoDisposeNotifierMixin {
   final _refreshes = _ProviderRefreshes();
 
-  int beginRefresh() => _refreshes.begin();
-
   @override
   List<ExternalProvider> build() => [];
 
-  void setProvider(ExternalProvider? provider, {int? request}) {
-    if (provider == null) return;
-    final index = value.indexWhere((item) => item.name == provider.name);
-    if (index == -1) return;
-    if (!_refreshes.accept(provider, request ?? beginRefresh())) return;
-    value = List<ExternalProvider>.from(value)..[index] = provider;
-  }
+  void setProvider(ExternalProvider? provider) =>
+      update((rows) => _refreshes.replace(rows, provider, _refreshes.begin()));
 
-  Future<void> syncProviders({bool Function()? isCurrent}) async {
+  Future<void> syncProviders({
+    ExternalProviderKey? target,
+    bool Function()? isCurrent,
+  }) async {
     final api = ref.read(coreHandlerProvider).api;
     final session = api.readySession;
-    final request = beginRefresh();
-    final providers = await api.getExternalProviders();
-    if (ref.mounted &&
-        session == api.readySession &&
-        (isCurrent?.call() ?? true) &&
-        _refreshes.acceptList(providers, request)) {
-      value = providers;
+    final request = _refreshes.begin();
+    final allowed = isCurrent ?? () => true;
+    bool current() => ref.mounted && session == api.readySession && allowed();
+    if (target != null && target.canLookup(value)) {
+      final row = await api.getExternalProvider(target.name);
+      if (!current()) return;
+      if (row?.providerKey != target) return syncProviders(isCurrent: allowed);
+      return update((rows) => _refreshes.replace(rows, row, request));
     }
+    final rows = await api.getExternalProviders();
+    if (current() && _refreshes.acceptList(rows, request)) value = rows;
   }
 }
 

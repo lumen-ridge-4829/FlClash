@@ -1,13 +1,20 @@
 part of 'core_manager_test.dart';
 
-ProviderInfo _providerInfo(String name, int count) => ProviderInfo(
+ProviderInfo _providerInfo(
+  String name,
+  int count, {
+  ProviderKindDto type = ProviderKindDto.proxy,
+}) => ProviderInfo(
   name: name,
-  type: ProviderKindDto.proxy,
+  type: type,
   vehicleType: 'HTTP',
   count: count,
   path: '',
   updatedAt: 0,
 );
+
+ProviderInfo _ruleInfo(String name, int count) =>
+    _providerInfo(name, count, type: ProviderKindDto.rule);
 
 ResourceUpdateEvent _loaded(String name) => ResourceUpdateEvent(
   kind: ResourceKind.ruleProvider,
@@ -29,6 +36,7 @@ class _RecordingProfiles extends TestProfiles {
 
 void _batchTests() {
   group('provider response order', _providerOrderTests);
+  group('provider refresh sources', _refreshTests);
 
   for (final count in [60, 300]) {
     testWidgets('$count providers refresh in a single publication', (
@@ -70,11 +78,10 @@ void _batchTests() {
     final container = await _pumpConnected(tester, harness);
     final api = harness.mocks.api;
     container.read(providersProvider.notifier).value = [
-      for (var i = 0; i < 60; i++) providerOf(_providerInfo('p$i', 0)),
+      for (var i = 0; i < 60; i++) providerOf(_ruleInfo('p$i', 0)),
     ];
     when(() => api.provider(any())).thenAnswer(
-      (call) async =>
-          _providerInfo(call.positionalArguments.single as String, 7),
+      (call) async => _ruleInfo(call.positionalArguments.single as String, 7),
     );
     harness.feeds.events.add([_loaded('p5'), _loaded('p2'), _loaded('p5')]);
     await tester.pump();
@@ -97,7 +104,7 @@ void _batchTests() {
     var calls = 0;
     when(harness.mocks.api.providers).thenAnswer((_) async {
       if (++calls == 1) return first.future;
-      return [_providerInfo('p0', 2)];
+      return [_ruleInfo('p0', 2)];
     });
     harness.feeds.events
       ..add(burst)
@@ -107,7 +114,7 @@ void _batchTests() {
     await tester.pump();
     expect(calls, 1);
 
-    first.complete([_providerInfo('p0', 1)]);
+    first.complete([_ruleInfo('p0', 1)]);
     await tester.pump();
     expect(calls, 2);
     expect(container.read(providersProvider).single.count, 2);
@@ -129,11 +136,11 @@ void _batchTests() {
     await tester.pump();
 
     when(() => api.readySession).thenReturn(2);
-    when(api.providers).thenAnswer((_) async => [_providerInfo('p0', 2)]);
+    when(api.providers).thenAnswer((_) async => [_ruleInfo('p0', 2)]);
     harness.feeds.events.add(burst);
     await tester.pump();
     expect(container.read(providersProvider).single.count, 2);
-    first.complete([_providerInfo('p0', 1)]);
+    first.complete([_ruleInfo('p0', 1)]);
     await tester.pump();
     expect(container.read(providersProvider).single.count, 2);
     verify(api.providers).called(2);
@@ -154,9 +161,9 @@ void _batchTests() {
       container.read(coreStatusProvider.notifier).value =
           CoreStatus.disconnected;
       container.read(providersProvider.notifier).value = [
-        providerOf(_providerInfo('p0', 2)),
+        providerOf(_ruleInfo('p0', 2)),
       ];
-      response.complete(_providerInfo('p0', 1));
+      response.complete(_ruleInfo('p0', 1));
       await tester.pump();
       expect(container.read(providersProvider).single.count, 2);
     });
@@ -170,7 +177,7 @@ void _batchTests() {
     final api = harness.mocks.api;
     final first = Completer<ProviderInfo>();
     container.read(providersProvider.notifier).value = [
-      providerOf(_providerInfo('p0', 0)),
+      providerOf(_ruleInfo('p0', 0)),
     ];
     when(() => api.readySession).thenReturn(1);
     when(() => api.provider('p0')).thenAnswer((_) => first.future);
@@ -179,13 +186,11 @@ void _batchTests() {
     verify(() => api.provider('p0')).called(1);
 
     when(() => api.readySession).thenReturn(2);
-    when(
-      () => api.provider('p0'),
-    ).thenAnswer((_) async => _providerInfo('p0', 2));
+    when(() => api.provider('p0')).thenAnswer((_) async => _ruleInfo('p0', 2));
     harness.feeds.events.add([_loaded('p0')]);
     await tester.idle();
     expect(container.read(providersProvider).single.count, 2);
-    first.complete(_providerInfo('p0', 1));
+    first.complete(_ruleInfo('p0', 1));
     await tester.idle();
     expect(container.read(providersProvider).single.count, 2);
     verify(() => api.provider('p0')).called(1);
