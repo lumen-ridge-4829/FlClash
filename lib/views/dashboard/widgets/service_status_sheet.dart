@@ -210,31 +210,6 @@ class _ServiceManageItem extends StatelessWidget {
   }
 }
 
-mixin _NodeAddressWatch<T extends ConsumerStatefulWidget> on ConsumerState<T> {
-  late final OutboundIpProbe _ips;
-  String? _node;
-
-  @override
-  void initState() {
-    super.initState();
-    _ips = ref.read(outboundIpProbeProvider.notifier);
-  }
-
-  @override
-  void dispose() {
-    _showNode(null);
-    super.dispose();
-  }
-
-  void _showNode(String? node) {
-    final previous = _node;
-    if (node == previous) return;
-    _node = node;
-    if (node != null) _ips.watch(node);
-    if (previous != null) _ips.unwatch(previous);
-  }
-}
-
 /// Node names tend to carry their own flag emoji, so a service shows where
 /// its traffic leaves from as a flag and the address instead, and falls
 /// back to the node only when the address could not be looked up.
@@ -330,8 +305,30 @@ class _ServiceRow extends ConsumerStatefulWidget {
   ConsumerState<_ServiceRow> createState() => _ServiceRowState();
 }
 
-class _ServiceRowState extends ConsumerState<_ServiceRow>
-    with _NodeAddressWatch<_ServiceRow> {
+class _ServiceRowState extends ConsumerState<_ServiceRow> {
+  late final OutboundIpProbe _ips;
+  String? _node;
+
+  @override
+  void initState() {
+    super.initState();
+    _ips = ref.read(outboundIpProbeProvider.notifier);
+  }
+
+  @override
+  void dispose() {
+    _showNode(null);
+    super.dispose();
+  }
+
+  void _showNode(String? node) {
+    final previous = _node;
+    if (node == previous) return;
+    _node = node;
+    if (node != null) _ips.watch(node);
+    if (previous != null) _ips.unwatch(previous);
+  }
+
   @override
   Widget build(BuildContext context) {
     final secondary = AppTextStyle.footnote

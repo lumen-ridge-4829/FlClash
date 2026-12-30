@@ -18,7 +18,7 @@ class ThemeView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
-    return BaseScaffold(
+    return Scaffold(
       title: appLocalizations.theme,
       body: ListView(
         padding: EdgeInsets.only(

@@ -78,23 +78,37 @@ extension _RendererCaret on _CodeFieldRenderer {
     if (line < 0 || line >= controller.lineCount) return;
 
     _unfoldAround(line);
-    if (_foldLayoutPending) {
-      // How far the view scrolls is only known once layout has the lines.
+    if (lineWrap) _lineExtent(line);
+    if (_foldLayoutPending || (lineWrap && _extentUpdateScheduled)) {
+      // Measuring a wrapped line can extend the view past its old scroll limit.
+      markNeedsLayout();
+      final selection = controller.selection;
+      final version = controller.contentVersion;
+      final offset = vscrollController.offset;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (attached) _scrollToLine(line);
+        if (!attached ||
+            controller.contentVersion != version ||
+            controller.selection != selection ||
+            !vscrollController.hasClients ||
+            vscrollController.offset != offset) {
+          return;
+        }
+        _scrollToLine(line);
       });
       return;
     }
 
-    final targetY = _lineTop(line);
-    final targetLineHeight = _lineExtent(line);
+    final caretOffset = controller.selection.extentOffset;
+    final targetY = lineWrap && controller.getLineAtOffset(caretOffset) == line
+        ? _getCaretInfo().offset.dy
+        : _lineTop(line);
     final topPadding = innerPadding?.top ?? 0;
     final bottomPadding = innerPadding?.bottom ?? 0;
     final viewportHeight = vscrollController.position.viewportDimension;
     final visibleHeight = max(0.0, viewportHeight - topPadding - bottomPadding);
     final centerHeight = visibleHeight > 0 ? visibleHeight : viewportHeight;
     final maxScroll = vscrollController.position.maxScrollExtent;
-    double scrollTarget = targetY + (targetLineHeight / 2) - (centerHeight / 2);
+    double scrollTarget = targetY + (_lineHeight / 2) - (centerHeight / 2);
 
     scrollTarget = scrollTarget.clamp(0.0, maxScroll);
 
@@ -164,15 +178,12 @@ extension _RendererCaret on _CodeFieldRenderer {
     if (comp == null || comp.displayText.isEmpty) return;
 
     final anchorLine = controller.getLineAtOffset(comp.anchor);
+    if (anchorLine < _paintLines.first || anchorLine > _paintLines.last) return;
     if (hasActiveFolds && _isLineFolded(anchorLine)) return;
 
     final viewportHeight = vscrollController.position.viewportDimension;
     final viewportWidth = hscrollController.position.viewportDimension;
     final screenYBase = _screenY(offset, _lineTop(anchorLine));
-    if (screenYBase + _lineHeight < offset.dy ||
-        screenYBase > offset.dy + viewportHeight) {
-      return;
-    }
 
     final lineStartOffset = controller.getLineStartOffset(anchorLine);
     final lineText = _lineText(anchorLine);
@@ -194,6 +205,10 @@ extension _RendererCaret on _CodeFieldRenderer {
 
     final screenX = _screenX(offset, anchorX);
     final screenY = screenYBase + rowTop;
+    if (screenY + _lineHeight < offset.dy ||
+        screenY > offset.dy + viewportHeight) {
+      return;
+    }
 
     final baseColor =
         textStyle?.color ??

@@ -33,17 +33,8 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
   ui.Paragraph? _cutMarker, _foldMarker;
   final Map<int, FoldRange?> _foldRanges = {};
   final Map<int, int?> _bracketCache = {};
-  final Map<
-    int,
-    List<({int startLine, int endLine, int indentLevel, double guideX})>
-  >
-  _indentGuideCache = {};
-  final Map<
-    int,
-    ({int lineIndex, int columnIndex, Offset offset, double height})
-  >
-  _caretInfoCache = {};
-  final Map<int, int> _lineIndentCache = {};
+  final Map<int, double> _indentGuideCache = {};
+  final Map<int, ({Offset offset, double height})> _caretInfoCache = {};
   final Map<int, ui.Paragraph> _lineNumberCache = {};
   final Map<int, ui.Paragraph> _activeLineNumberCache = {};
   TextStyle? _cachedLineNumberStyle;
@@ -54,8 +45,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
     int first,
     int last,
     int tabSize,
-    List<({int startLine, int endLine, int leadingSpaces, int indentLevel})>
-    blocks,
+    List<({int startLine, int endLine, int leadingSpaces})> blocks,
   })?
   _viewportGuidesCache;
   final _dtap = DoubleTapGestureRecognizer();
@@ -441,7 +431,7 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
       );
     }
 
-    _drawSearchHighlights(canvas, offset, firstVisibleLine, lastVisibleLine);
+    _drawSearchHighlights(canvas, offset);
 
     _drawLineHighlight(
       canvas,

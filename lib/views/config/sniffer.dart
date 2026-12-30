@@ -242,7 +242,7 @@ class _SniffView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
     final ports = ref.watch(_sniffSelector((sniff) => sniff.ports));
-    return BaseScaffold(
+    return Scaffold(
       title: overrideKey.label(appLocalizations),
       body: SectionsView(
         children: [

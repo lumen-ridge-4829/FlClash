@@ -17,10 +17,9 @@ extension CacheManagerExt on CacheManager {
   Future<void> _pushFileToStream(
     StreamController<dynamic> streamController,
     String url,
-    String? key,
+    String key,
     Map<String, String>? headers,
   ) async {
-    key ??= url;
     FileInfo? cacheFile;
     try {
       cacheFile = await getFileFromCache(key);

@@ -17,7 +17,7 @@ void main() {
   test('offering connections counts their statuses, tells only of a count '
       'that moved, and builds no facet options a condition page never '
       'reads', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
     var told = 0;
     controller.counted.addListener(() => told++);
@@ -37,7 +37,7 @@ void main() {
 
   test('restoring reads a status the list lacks as all, drops a condition on '
       'a field it lacks and tells of the change once', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
     var told = 0;
     controller.addListener(() => told++);
@@ -68,7 +68,7 @@ void main() {
   });
 
   test('a status alone filters without narrowing past the status', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
 
     controller.status = ConnectionStatus.active;
@@ -79,7 +79,7 @@ void main() {
 
   test('narrowing a facet to one value drops the conditions that widened its '
       'field and keeps exclusions and other fields', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
     final widened = RecordCondition(ConnectionField.exit, 'Proxy');
     final excluded = RecordCondition(
@@ -101,7 +101,7 @@ void main() {
   });
 
   test('letting one condition alone through its field keeps exclusions', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
     final excluded = RecordCondition(
       ConnectionField.app,
@@ -125,7 +125,7 @@ void main() {
 
   test('a facet value or a condition replaced by a condition gives way to '
       'it', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
     final first = RecordCondition(ConnectionField.app, 'curl');
     final second = RecordCondition(ConnectionField.host, 'example.com');
@@ -148,7 +148,7 @@ void main() {
   });
   test('the orders follow the status: speed only among the active, none '
       'among the failed, and an order chosen comes back with its status', () {
-    final controller = connectionFilters();
+    final controller = ConnectionFilterController();
     addTearDown(controller.dispose);
     expect(controller.orders, [ConnectionOrder.time, ConnectionOrder.total]);
     expect(controller.shownOrder, ConnectionOrder.time);

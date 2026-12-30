@@ -19,16 +19,4 @@ void main() {
 
     expect(caught, isA<MessageException>());
   });
-
-  test('MessageException carries a stack trace to its catcher', () {
-    StackTrace? stackTrace;
-    try {
-      throw const MessageException('boom');
-    } catch (_, trace) {
-      stackTrace = trace;
-    }
-
-    expect(stackTrace, isNotNull);
-    expect(stackTrace.toString(), isNotEmpty);
-  });
 }

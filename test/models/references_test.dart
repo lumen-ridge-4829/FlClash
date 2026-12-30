@@ -2,36 +2,10 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:test/test.dart';
 
-ProfileOverrides _dns(Dns dns, DnsOverrideKey key) =>
-    ProfileOverrides(dns: dns, dnsOverrideKeys: {key});
-
-/// A server dialing through a proxy named `x` in each list the core reads.
-final _serverSites = {
-  'cfg.NameServer': _dns(
-    const Dns(nameserver: ['1.1.1.1#x']),
-    DnsOverrideKey.nameserver,
-  ),
-  'cfg.Fallback': _dns(
-    const Dns(fallback: ['1.1.1.1#x']),
-    DnsOverrideKey.fallback,
-  ),
-  'cfg.ProxyServerNameserver': _dns(
-    const Dns(proxyServerNameserver: ['1.1.1.1#x']),
-    DnsOverrideKey.proxyServerNameserver,
-  ),
-  'cfg.DirectNameServer': _dns(
-    const Dns(directNameserver: ['1.1.1.1#x']),
-    DnsOverrideKey.directNameserver,
-  ),
-  'cfg.DefaultNameserver': _dns(
-    const Dns(defaultNameserver: ['1.1.1.1#x']),
-    DnsOverrideKey.defaultNameserver,
-  ),
-  'servers': _dns(
-    const Dns(nameserverPolicy: {'+.example.com': '8.8.8.8, 1.1.1.1#x'}),
-    DnsOverrideKey.nameserverPolicy,
-  ),
-};
+const _nameServer = ProfileOverrides(
+  dns: Dns(nameserver: ['1.1.1.1#x']),
+  dnsOverrideKeys: {DnsOverrideKey.nameserver},
+);
 
 void main() {
   test(
@@ -83,7 +57,7 @@ void main() {
     });
 
     test('a server written to the profile but turned off names nothing', () {
-      final overrides = _serverSites['cfg.NameServer']!;
+      const overrides = _nameServer;
       expect(overrides.copyWith(dnsOverrideKeys: {}).dnsProxies, isEmpty);
       expect(
         overrides.copyWith(ntpOverrideKeys: {}, ntp: const Ntp()).ntpProxy,
@@ -237,6 +211,6 @@ void main() {
     );
     expect(inUse(ruleTargets: ['x']), {'x'});
     expect(inUse(dialerTargets: ['y']), {'y'});
-    expect(inUse(overrides: _serverSites['cfg.NameServer']!), {'x'});
+    expect(inUse(overrides: _nameServer), {'x'});
   });
 }

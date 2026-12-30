@@ -404,8 +404,6 @@ class ConnectionFilterController
   };
 }
 
-ConnectionFilterController connectionFilters() => ConnectionFilterController();
-
 Object trackerRepeatKeyOf(TrackerInfo trackerInfo) {
   final metadata = trackerInfo.metadata;
   return (

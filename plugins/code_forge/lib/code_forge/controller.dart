@@ -44,8 +44,6 @@ final class CodeForgeChange {
 
   bool get composition => _composition;
 
-  bool get searchHighlights => _searchHighlights;
-
   /// Typing in the line buffer, which reaches [lines] once it flushes.
   bool get typing => _typing;
 

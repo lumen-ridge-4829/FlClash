@@ -184,8 +184,7 @@ extension _RendererGutter on _CodeFieldRenderer {
     final tabSize = controller.tabSize;
     final cursorOffset = controller.selection.extentOffset;
     final currentLine = controller.getLineAtOffset(cursorOffset);
-    final List<({int startLine, int endLine, int indentLevel, double guideX})>
-    blocks = [];
+    final List<({int startLine, int endLine, double guideX})> blocks = [];
 
     final scanStart = (firstVisibleLine - 500).clamp(0, firstVisibleLine);
 
@@ -226,7 +225,6 @@ extension _RendererGutter on _CodeFieldRenderer {
       required int startLine,
       required int endLine,
       required int leadingColumns,
-      required int indentLevel,
       required String lineText,
     }) {
       if (endLine <= startLine) return;
@@ -240,44 +238,22 @@ extension _RendererGutter on _CodeFieldRenderer {
 
       // Only the guide's x is reused: its end depends on the viewport, since
       // guidesComputeViewport stops scanning just below it.
-      final cachedBlocks = _indentGuideCache[startLine];
-      final guideX = cachedBlocks != null && cachedBlocks.isNotEmpty
-          ? cachedBlocks.first.guideX
-          : leadingColumns > 0
-          ? measureLeadingIndentWidth(lineText, leadingColumns)
-          : 0.0;
-
-      final block = (
-        startLine: startLine,
-        endLine: renderEndLine,
-        indentLevel: indentLevel,
-        guideX: guideX,
+      final guideX = _indentGuideCache[startLine] ??= measureLeadingIndentWidth(
+        lineText,
+        leadingColumns,
       );
-
-      _indentGuideCache[startLine] = [block];
       if (renderEndLine >= firstVisibleLine) {
-        blocks.add(block);
-      }
-    }
-
-    final foldedGuideCandidates = <int, FoldRange>{};
-    for (
-      int i = scanStart;
-      i <= lastVisibleLine && i < controller.lineCount;
-      i++
-    ) {
-      final fold = _foldRanges[i];
-      if (fold != null) {
-        foldedGuideCandidates[i] = fold;
+        blocks.add((
+          startLine: startLine,
+          endLine: renderEndLine,
+          guideX: guideX,
+        ));
       }
     }
 
     final version = controller.contentVersion;
     final cachedGuides = _viewportGuidesCache;
-    final List<
-      ({int startLine, int endLine, int leadingSpaces, int indentLevel})
-    >
-    rustBlocks;
+    final List<({int startLine, int endLine, int leadingSpaces})> rustBlocks;
     if (cachedGuides != null &&
         cachedGuides.version == version &&
         cachedGuides.first == firstVisibleLine &&
@@ -296,7 +272,6 @@ extension _RendererGutter on _CodeFieldRenderer {
             startLine: b.startLine,
             endLine: b.endLine,
             leadingSpaces: b.leadingSpaces,
-            indentLevel: b.indentLevel,
           ),
       ];
       _viewportGuidesCache = (
@@ -315,41 +290,26 @@ extension _RendererGutter on _CodeFieldRenderer {
         startLine: b.startLine,
         endLine: b.endLine,
         leadingColumns: b.leadingSpaces,
-        indentLevel: b.indentLevel,
         lineText: lineText,
       );
     }
 
-    if (foldedGuideCandidates.isNotEmpty) {
-      for (final entry in foldedGuideCandidates.entries) {
-        final lineIndex = entry.key;
-        final fold = entry.value;
-
-        final lineText = _lineText(lineIndex);
-
-        final alreadyAdded = blocks.any(
-          (block) => block.startLine == lineIndex,
-        );
-        if (alreadyAdded) {
-          continue;
-        }
-
-        final leadingColumns = _measureLeadingIndentColumns(lineText);
-        final indentLevel = _lineIndentCache.containsKey(lineIndex)
-            ? _lineIndentCache[lineIndex]!
-            : (tabSize > 0 ? leadingColumns ~/ tabSize : leadingColumns);
-        if (!_lineIndentCache.containsKey(lineIndex)) {
-          _lineIndentCache[lineIndex] = indentLevel;
-        }
-
-        addBlock(
-          startLine: lineIndex,
-          endLine: fold.endIndex + 1,
-          leadingColumns: leadingColumns,
-          indentLevel: indentLevel,
-          lineText: lineText,
-        );
+    for (
+      var line = scanStart;
+      line <= lastVisibleLine && line < controller.lineCount;
+      line++
+    ) {
+      final fold = _foldRanges[line];
+      if (fold == null || blocks.any((block) => block.startLine == line)) {
+        continue;
       }
+      final lineText = _lineText(line);
+      addBlock(
+        startLine: line,
+        endLine: fold.endIndex + 1,
+        leadingColumns: _measureLeadingIndentColumns(lineText),
+        lineText: lineText,
+      );
     }
 
     int? selectedBlockIndex;

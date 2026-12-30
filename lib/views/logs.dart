@@ -250,34 +250,28 @@ class _LogsViewState extends ConsumerState<LogsView>
 
   @override
   Widget build(BuildContext context) {
-    return Consumer(
-      builder: (context, ref, _) {
-        final logLevel = ref.watch(
-          patchClashConfigProvider.select((state) => state.logLevel),
-        );
-        return WidthBuilder(
-          builder: (context, width) {
-            final mobile = ViewScope.isMobileOf(context);
-            final insets = context.listInsets;
-            final available = mobile ? null : width - 2 * insets.margin;
-            return Scaffold(
-              keywords: _filters.keywords,
-              menuItems: _buildMenuItems(context, logLevel),
-              searchState: AppBarSearchState(onSearch: _listController.search),
-              title: context.appLocalizations.logs,
-              header: Padding(
-                padding: const EdgeInsets.only(top: 4, bottom: 12),
-                child: ConditionFilterRow(
-                  controller: _filters,
-                  statusTabs: !mobile,
-                  addsConditions: false,
-                ),
-              ),
-              body: Builder(
-                builder: (context) => _buildBody(context, available),
-              ),
-            );
-          },
+    final logLevel = ref.watch(
+      patchClashConfigProvider.select((state) => state.logLevel),
+    );
+    return WidthBuilder(
+      builder: (context, width) {
+        final mobile = ViewScope.isMobileOf(context);
+        final insets = context.listInsets;
+        final available = mobile ? null : width - 2 * insets.margin;
+        return Scaffold(
+          keywords: _filters.keywords,
+          menuItems: _buildMenuItems(context, logLevel),
+          searchState: AppBarSearchState(onSearch: _listController.search),
+          title: context.appLocalizations.logs,
+          header: Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 12),
+            child: ConditionFilterRow(
+              controller: _filters,
+              statusTabs: !mobile,
+              addsConditions: false,
+            ),
+          ),
+          body: Builder(builder: (context) => _buildBody(context, available)),
         );
       },
     );

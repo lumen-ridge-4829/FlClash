@@ -315,10 +315,6 @@ class _EditProxyGroupViewState extends ConsumerState<EditProxyGroupView> {
     });
   }
 
-  void _updateGroup(ProxyGroup Function(ProxyGroup state) update) {
-    ref.read(proxyGroupProvider.notifier).update(update);
-  }
-
   Widget _numberOption(
     ProxyGroupOption option, {
     required String title,
@@ -351,7 +347,9 @@ class _EditProxyGroupViewState extends ConsumerState<EditProxyGroupView> {
       title: title,
       value: enabled,
       leading: leading,
-      onToggle: () => _updateGroup((state) => apply(state, !enabled)),
+      onToggle: () => ref
+          .read(proxyGroupProvider.notifier)
+          .update((state) => apply(state, !enabled)),
     ),
   );
 

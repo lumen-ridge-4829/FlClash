@@ -28,7 +28,7 @@ class ConnectionsSegmentController {
   final VoidCallback _onSelectionGone;
 
   final rows = ConnectionRows();
-  final filters = connectionFilters();
+  final filters = ConnectionFilterController();
   final selected = ValueNotifier<int?>(null);
   late final menuActions = TrackerMenuActions(
     close: closeConnection,

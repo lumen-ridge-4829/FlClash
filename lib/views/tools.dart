@@ -107,14 +107,12 @@ class _ToolViewState extends ConsumerState<ToolsView> {
     return Scaffold(
       title: context.appLocalizations.tools,
       isLoading: ref.watch(loadingProvider(LoadingTag.mitm)),
-      body: Builder(
-        builder: (context) => SectionsView.builder(
-          key: toolsStoreKey,
-          controller: _controller,
-          itemCount: items.length,
-          itemBuilder: (_, index) => items[index],
-          bottom: 20,
-        ),
+      body: SectionsView.builder(
+        key: toolsStoreKey,
+        controller: _controller,
+        itemCount: items.length,
+        itemBuilder: (_, index) => items[index],
+        bottom: 20,
       ),
     );
   }
@@ -227,7 +225,7 @@ class _NetworkItem extends StatelessWidget {
     return ListItem.open(
       leading: const GlyphIcon(AppGlyphs.key),
       title: Text(title),
-      widget: BaseScaffold(title: title, body: const NetworkListView()),
+      widget: Scaffold(title: title, body: const NetworkListView()),
     );
   }
 }
