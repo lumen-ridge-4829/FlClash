@@ -53,7 +53,7 @@ List<({String path, String text})> _stubConfigChecks(MockCoreApi api) {
     if (read(call) == _shareLinks) {
       throw const CoreMethodException(code: 'rejected', message: _unreadable);
     }
-    return const ProfilePreview();
+    return const ProfilePreview(digest: 'd');
   });
   return checked;
 }
