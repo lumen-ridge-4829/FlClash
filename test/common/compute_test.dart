@@ -136,6 +136,27 @@ void main() {
     });
   });
 
+  test('the delay key takes the first nonblank URL from the resolved '
+      'selection, the requested group and the default', () {
+    const selection = SelectedProxyState(proxyName: 'leaf', testUrl: ' inner ');
+    for (final (inner, outer, fallback, expected) in [
+      (selection.testUrl, 'outer', 'default', 'inner'),
+      ('', ' outer ', 'default', 'outer'),
+      ('  ', '', ' default ', 'default'),
+      (null, '  ', 'default', 'default'),
+      (null, null, '  ', ''),
+    ]) {
+      expect(
+        resolveDelayKey(
+          selection.copyWith(testUrl: inner),
+          testUrl: outer,
+          fallbackUrl: fallback,
+        ),
+        (proxyName: 'leaf', testUrl: expected),
+      );
+    }
+  });
+
   group('computeProxyDelayState', () {
     test('returns delay from delayMap for resolved proxy', () {
       final groups = [

@@ -118,15 +118,34 @@ class _TimeoutChip extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    var timedOut = 0;
-    for (final group in groups) {
-      final delay = ref.watch(
-        delayProvider(proxyName: group.name, testUrl: group.testUrl),
-      );
-      if (delay != null && delay < 0) {
-        timedOut++;
-      }
+    if (groups.isEmpty) {
+      return const SizedBox.shrink();
     }
+    final allGroups = ref.watch(groupsProvider);
+    final selectedMap = ref.watch(selectedMapProvider);
+    final fallbackUrl = ref.watch(realTestUrlProvider());
+    final keys = [
+      for (final group in groups)
+        resolveDelayKey(
+          computeRealSelectedProxyState(
+            group.name,
+            groups: allGroups,
+            selectedMap: selectedMap,
+          ),
+          testUrl: group.testUrl,
+          fallbackUrl: fallbackUrl,
+        ),
+    ];
+    final timedOut = ref.watch(
+      delayDataSourceProvider.select((delays) {
+        var count = 0;
+        for (final key in keys) {
+          final delay = delays[key.testUrl]?[key.proxyName];
+          if (delay != null && delay < 0) count++;
+        }
+        return count;
+      }),
+    );
     if (timedOut == 0) {
       return const SizedBox.shrink();
     }
