@@ -36,17 +36,25 @@ class ProfilesAction extends _$ProfilesAction {
 
   /// An empty [proxyName] forgets the group's pick.
   void setSelection(int profileId, String groupName, String proxyName) {
+    setSelections(profileId, {groupName: proxyName});
+  }
+
+  void setSelections(int profileId, Map<String, String?> updates) {
     final profile = ref.read(profilesProvider).getProfile(profileId);
-    if (profile == null ||
-        (profile.selectedMap[groupName] ?? '') == proxyName) {
-      return;
+    if (profile == null) return;
+    final current = profile.selectedMap;
+    Map<String, String>? selectedMap;
+    for (final MapEntry(key: group, value: proxy) in updates.entries) {
+      final pick = proxy == '' ? null : proxy;
+      if (current[group] == pick) continue;
+      selectedMap ??= Map.of(current);
+      if (pick == null) {
+        selectedMap.remove(group);
+      } else {
+        selectedMap[group] = pick;
+      }
     }
-    final selectedMap = Map<String, String>.from(profile.selectedMap);
-    if (proxyName.isEmpty) {
-      selectedMap.remove(groupName);
-    } else {
-      selectedMap[groupName] = proxyName;
-    }
+    if (selectedMap == null) return;
     ref
         .read(profilesProvider.notifier)
         .put(profile.copyWith(selectedMap: selectedMap));

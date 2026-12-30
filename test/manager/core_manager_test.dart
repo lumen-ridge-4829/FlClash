@@ -33,6 +33,8 @@ import '../helpers/test_database_providers.dart';
 import '../helpers/test_profiles.dart';
 import '../helpers/test_app.dart';
 
+part 'core_manager_batches.dart';
+
 const _nullProfileSetupState = SetupState(
   profileId: null,
   profileLastUpdateDate: null,
@@ -1867,7 +1869,9 @@ void main() {
     });
   });
 
-  testWidgets('a loaded provider event refreshes that provider', (
+  group('Core event batches', _batchTests);
+
+  testWidgets('a loaded provider event refreshes only that provider', (
     tester,
   ) async {
     final harness = _harness();
@@ -1880,16 +1884,10 @@ void main() {
       updateAt: DateTime.fromMillisecondsSinceEpoch(0),
     );
     container.read(providersProvider.notifier).value = [provider(1)];
-    when(() => harness.mocks.api.provider('sub')).thenAnswer(
-      (_) async => const ProviderInfo(
-        name: 'sub',
-        type: ProviderKindDto.proxy,
-        vehicleType: 'HTTP',
-        count: 5,
-        path: '',
-        updatedAt: 0,
-      ),
-    );
+    clearInteractions(harness.mocks.api);
+    when(
+      () => harness.mocks.api.provider('sub'),
+    ).thenAnswer((_) async => _providerInfo('sub', 5));
 
     harness.feeds.events.add(const [
       ResourceUpdateEvent(
@@ -1902,6 +1900,8 @@ void main() {
     await tester.pump();
 
     expect(container.read(providersProvider).single.count, 5);
+    verify(() => harness.mocks.api.provider('sub')).called(1);
+    verifyNever(() => harness.mocks.api.providers());
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

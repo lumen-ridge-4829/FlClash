@@ -1,0 +1,287 @@
+part of 'core_manager_test.dart';
+
+ProviderInfo _providerInfo(String name, int count) => ProviderInfo(
+  name: name,
+  type: ProviderKindDto.proxy,
+  vehicleType: 'HTTP',
+  count: count,
+  path: '',
+  updatedAt: 0,
+);
+
+ResourceUpdateEvent _loaded(String name) => ResourceUpdateEvent(
+  kind: ResourceKind.ruleProvider,
+  name: name,
+  phase: ResourcePhase.unchanged,
+);
+
+class _RecordingProfiles extends TestProfiles {
+  _RecordingProfiles(super.initial);
+
+  final writes = <Profile>[];
+
+  @override
+  void put(Profile profile) {
+    writes.add(profile);
+    super.put(profile);
+  }
+}
+
+void _batchTests() {
+  for (final count in [60, 300]) {
+    testWidgets('$count providers refresh in a single publication', (
+      tester,
+    ) async {
+      final harness = _harness();
+      final container = await _pumpConnected(tester, harness);
+      final api = harness.mocks.api;
+      final list = List.generate(count, (i) => _providerInfo('p$i', i + 1));
+      container.read(providersProvider.notifier).value = [
+        for (final item in list) providerOf(_providerInfo(item.name, 0)),
+      ];
+      var publications = 0;
+      container.listen(providersProvider, (_, _) => publications++);
+      when(api.providers).thenAnswer((_) async => list);
+      clearInteractions(api);
+
+      harness.feeds.events.add([
+        for (final item in list)
+          ResourceUpdateEvent(
+            kind: ResourceKind.proxyProvider,
+            name: item.name,
+            phase: ResourcePhase.updated,
+          ),
+      ]);
+      await tester.pump();
+
+      verify(api.providers).called(1);
+      verifyNever(() => api.provider(any()));
+      expect(publications, 1);
+      expect(container.read(providersProvider), list.map(providerOf));
+      await tester.pump(const Duration(seconds: 1));
+      verify(api.lastWarnings).called(1);
+    });
+  }
+
+  testWidgets('sparse updates look up distinct names in order', (tester) async {
+    final harness = _harness();
+    final container = await _pumpConnected(tester, harness);
+    final api = harness.mocks.api;
+    container.read(providersProvider.notifier).value = [
+      for (var i = 0; i < 60; i++) providerOf(_providerInfo('p$i', 0)),
+    ];
+    when(() => api.provider(any())).thenAnswer(
+      (call) async =>
+          _providerInfo(call.positionalArguments.single as String, 7),
+    );
+    harness.feeds.events.add([_loaded('p5'), _loaded('p2'), _loaded('p5')]);
+    await tester.pump();
+
+    expect(verify(() => api.provider(captureAny())).captured, ['p5', 'p2']);
+    verifyNever(api.providers);
+    expect(
+      container.read(providersProvider).where((p) => p.count == 7),
+      hasLength(2),
+    );
+  });
+
+  final burst = List.generate(4, (i) => _loaded('p$i'));
+  testWidgets('events during a list request require just one more list', (
+    tester,
+  ) async {
+    final harness = _harness();
+    final container = await _pumpConnected(tester, harness);
+    final first = Completer<List<ProviderInfo>>();
+    var calls = 0;
+    when(harness.mocks.api.providers).thenAnswer((_) async {
+      if (++calls == 1) return first.future;
+      return [_providerInfo('p0', 2)];
+    });
+    harness.feeds.events
+      ..add(burst)
+      ..add([_loaded('p0')])
+      ..add(burst)
+      ..add([...burst, const EventsResynced()]);
+    await tester.pump();
+    expect(calls, 1);
+
+    first.complete([_providerInfo('p0', 1)]);
+    await tester.pump();
+    expect(calls, 2);
+    expect(container.read(providersProvider).single.count, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a new session can refresh before an old list returns', (
+    tester,
+  ) async {
+    final harness = _harness();
+    final container = await _pumpConnected(tester, harness);
+    final api = harness.mocks.api;
+    final first = Completer<List<ProviderInfo>>();
+    when(() => api.readySession).thenReturn(1);
+    when(api.providers).thenAnswer((_) => first.future);
+    harness.feeds.events
+      ..add(burst)
+      ..add(burst);
+    await tester.pump();
+
+    when(() => api.readySession).thenReturn(2);
+    when(api.providers).thenAnswer((_) async => [_providerInfo('p0', 2)]);
+    harness.feeds.events.add(burst);
+    await tester.pump();
+    expect(container.read(providersProvider).single.count, 2);
+    first.complete([_providerInfo('p0', 1)]);
+    await tester.pump();
+    expect(container.read(providersProvider).single.count, 2);
+    verify(api.providers).called(2);
+  });
+
+  for (final dense in [false, true]) {
+    testWidgets('disconnect discards late ${dense ? 'list' : 'get'}', (
+      tester,
+    ) async {
+      final harness = _harness();
+      final container = await _pumpConnected(tester, harness);
+      final api = harness.mocks.api;
+      final response = Completer<ProviderInfo>();
+      when(() => api.provider('p0')).thenAnswer((_) => response.future);
+      when(api.providers).thenAnswer((_) async => [await response.future]);
+      harness.feeds.events.add(dense ? burst : [_loaded('p0')]);
+      await tester.pump();
+      container.read(coreStatusProvider.notifier).value =
+          CoreStatus.disconnected;
+      container.read(providersProvider.notifier).value = [
+        providerOf(_providerInfo('p0', 2)),
+      ];
+      response.complete(_providerInfo('p0', 1));
+      await tester.pump();
+      expect(container.read(providersProvider).single.count, 2);
+    });
+  }
+
+  testWidgets('a list supersedes an earlier lookup in the same session', (
+    tester,
+  ) async {
+    final harness = _harness();
+    final container = await _pumpConnected(tester, harness);
+    final api = harness.mocks.api;
+    final response = Completer<ProviderInfo>();
+    when(() => api.provider('p0')).thenAnswer((_) => response.future);
+    when(api.providers).thenAnswer((_) async => [_providerInfo('p0', 2)]);
+    harness.feeds.events
+      ..add([_loaded('p0')])
+      ..add(burst);
+    await tester.pump();
+    response.complete(_providerInfo('p0', 1));
+    await tester.pump();
+    expect(container.read(providersProvider).single.count, 2);
+  });
+
+  StateChangedEvent pick(int seq, String group, String proxy) =>
+      StateChangedEvent(
+        seq: seq,
+        origin: ChangeOrigin.controller,
+        change: SelectedChange(group: group, proxy: proxy),
+      );
+
+  testWidgets('held picks fold in order on each side of a general change', (
+    tester,
+  ) async {
+    final harness = _harness();
+    final initial = Completer<GeneralStateDto>();
+    when(harness.mocks.api.general).thenAnswer((_) => initial.future);
+    final profile = Profile.normal(
+      label: 'first',
+    ).copyWith(selectedMap: const {'remove': 'old', 'keep': 'missing'});
+    final profiles = _RecordingProfiles([profile]);
+    final setup = _ApplyRecordingSetupAction();
+    final container = await _pumpConnected(
+      tester,
+      harness,
+      overrides: [
+        setupActionProvider.overrideWith(() => setup),
+        profilesProvider.overrideWith(() => profiles),
+        currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+      ],
+    );
+    final order = <String>[];
+    container.listen(profilesProvider, (previous, next) {
+      final profile = next.single;
+      if (previous?.single.currentGroupName != profile.currentGroupName) {
+        order.add(profile.currentGroupName!);
+      } else {
+        order.add(profile.selectedMap['g']!);
+      }
+    });
+    container.listen(
+      patchClashConfigProvider.select((p) => p.mode),
+      (_, mode) => order.add(mode.name),
+    );
+    harness.feeds.events.add([
+      pick(2, 'g', 'first'),
+      pick(3, 'remove', ''),
+      pick(4, 'g', 'last'),
+      StateChangedEvent(
+        seq: 5,
+        origin: ChangeOrigin.controller,
+        change: generalState(5, general: generalSettings(mode: 'global')),
+      ),
+      pick(6, 'g', 'ignored'),
+      pick(7, 'g', 'last'),
+      pick(8, 'added', 'new'),
+      StateChangedEvent(
+        seq: 9,
+        origin: ChangeOrigin.controller,
+        change: generalState(9, general: generalSettings(mode: 'global')),
+      ),
+      pick(10, 'g', 'temporary'),
+      pick(11, 'g', 'last'),
+    ]);
+    await tester.pump();
+    expect(profiles.writes, isEmpty);
+    initial.complete(generalState(1));
+    await tester.pump();
+    expect(order, ['last', 'global', 'GLOBAL', 'last']);
+    expect(profiles.writes, hasLength(3));
+    expect(profiles.writes.last.currentGroupName, 'GLOBAL');
+    expect(profiles.writes.first.selectedMap, {'keep': 'missing', 'g': 'last'});
+    expect(profiles.writes.last.selectedMap, {
+      'keep': 'missing',
+      'g': 'last',
+      'added': 'new',
+    });
+    expect(setup.applies, 0);
+    expect(setup.updates, 0);
+  });
+
+  testWidgets(
+    'an applied profile owns its baseline and subsequent single picks',
+    (tester) async {
+      final harness = _harness();
+      final a = Profile.normal(label: 'a').copyWith(id: 1);
+      final b = Profile.normal(label: 'b').copyWith(id: 2);
+      final profiles = _RecordingProfiles([a, b]);
+      when(harness.mocks.api.general).thenAnswer(
+        (_) async => generalState(1, selections: {'g': 'p', 'h': 'q'}),
+      );
+      final container = await _pumpConnected(
+        tester,
+        harness,
+        overrides: [
+          profilesProvider.overrideWith(() => profiles),
+          currentProfileIdProvider.overrideWithBuild((_, _) => a.id),
+        ],
+      );
+      final sync = container.read(coreStateSyncProvider);
+      sync.applyStarted();
+      sync.applyEnded(b.id, outcome: ApplyOutcome.applied);
+      await tester.pump();
+      expect(profiles.writes.map((p) => p.id), [1, 2]);
+      harness.feeds.events.add([pick(2, 'g', 'r')]);
+      await tester.idle();
+      expect(profiles.writes.map((p) => p.id), [1, 2, 2]);
+      expect(profiles.writes.last.selectedMap, {'g': 'r', 'h': 'q'});
+    },
+  );
+}

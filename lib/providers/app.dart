@@ -245,10 +245,11 @@ class RequestCount extends _$RequestCount with AutoDisposeNotifierMixin {
 
 @Riverpod(keepAlive: true)
 class Providers extends _$Providers with AutoDisposeNotifierMixin {
+  int _revision = 0;
+  int get revision => _revision;
+
   @override
-  List<ExternalProvider> build() {
-    return [];
-  }
+  List<ExternalProvider> build() => [];
 
   void setProvider(ExternalProvider? provider) {
     if (provider == null) return;
@@ -258,8 +259,17 @@ class Providers extends _$Providers with AutoDisposeNotifierMixin {
     value = newState;
   }
 
-  Future<void> syncProviders() async {
-    value = await ref.read(coreHandlerProvider).api.getExternalProviders();
+  Future<void> syncProviders({bool Function()? isCurrent}) async {
+    final api = ref.read(coreHandlerProvider).api;
+    final session = api.readySession;
+    final revision = ++_revision;
+    final providers = await api.getExternalProviders();
+    if (ref.mounted &&
+        revision == _revision &&
+        session == api.readySession &&
+        (isCurrent?.call() ?? true)) {
+      value = providers;
+    }
   }
 }
 

@@ -17,6 +17,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/banner.dart';
 
+typedef _ProviderSession = (StreamSubscription<Object?>?, int?);
+
 class CoreManager extends ConsumerStatefulWidget {
   final Widget child;
 
@@ -32,6 +34,8 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
   late final CounterDemand _demand = ref.read(connectionBookProvider).demand;
 
   final _feeds = <String, StreamSubscription<Object?>>{};
+  _ProviderSession? _listingProviders;
+  bool _listAgain = false;
   StreamSubscription<String>? _crashes;
   ProviderSubscription<ConfigPatch>? _edits;
   bool _away = false;
@@ -255,6 +259,7 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
   }
 
   void _closeFeeds() {
+    _listingProviders = null;
     for (final feed in _feeds.values) {
       unawaited(feed.cancel());
     }
@@ -284,6 +289,8 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   void _onEvents(List<CoreEventDto> events) {
     List<Delay>? delays;
+    Set<String>? loaded;
+    var resynced = false;
     for (final (index, event) in events.indexed) {
       switch (event) {
         case DelayEvent(:final result):
@@ -318,12 +325,12 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
           phase: ResourcePhase.updated,
         ):
           _reloadConfigWarnings();
-          unawaited(_onLoaded(name));
+          (loaded ??= {}).add(name);
         case ResourceUpdateEvent(
           :final name,
           phase: ResourcePhase.updated || ResourcePhase.unchanged,
         ):
-          unawaited(_onLoaded(name));
+          (loaded ??= {}).add(name);
         case ResourceUpdateEvent():
           break;
         case final StateChangedEvent event:
@@ -333,18 +340,16 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
         case final ScriptNotificationEvent notice:
           _onScriptNotification(notice);
         case EventsResynced():
-          unawaited(_onResynced());
+          ref.read(geoResourceActionProvider.notifier).forgetUpdates();
+          _reloadConfigWarnings();
+          if (!resynced) _refreshProviders();
+          resynced = true;
           unawaited(_resyncState());
         case UnknownCoreEvent():
           break;
       }
     }
-  }
-
-  Future<void> _onResynced() async {
-    ref.read(geoResourceActionProvider.notifier).forgetUpdates();
-    _reloadConfigWarnings();
-    await ref.read(providersProvider.notifier).syncProviders();
+    if (!resynced && loaded != null) _refreshProviders(loaded);
   }
 
   // Providers load one by one after an apply, and the Core answers with the
@@ -401,20 +406,32 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
   }
 
   void _writeState(List<StateWrite> writes) {
+    int? pendingProfile;
+    Map<String, String>? updates;
+    void flush() {
+      final id = pendingProfile;
+      if (id == null) return;
+      ref.read(profilesActionProvider.notifier).setSelections(id, updates!);
+      pendingProfile = null;
+      updates = null;
+    }
+
     for (final write in writes) {
       switch (write) {
         case SelectionWrite(:final group, :final proxy):
           final profileId =
               _sync.profileId ?? ref.read(currentProfileIdProvider);
+          if (profileId != pendingProfile) flush();
           if (profileId != null) {
-            ref
-                .read(profilesActionProvider.notifier)
-                .setSelection(profileId, group, proxy);
+            pendingProfile = profileId;
+            (updates ??= {})[group] = proxy;
           }
         case GeneralWrite(:final general):
+          flush();
           _adoptWithoutSendingBack(general);
       }
     }
+    flush();
   }
 
   void _onConnections(ConnectionUpdate update) {
@@ -439,12 +456,59 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
     }
   }
 
-  Future<void> _onLoaded(String providerName) async {
-    final provider = await _core.api.getExternalProvider(providerName);
-    if (!mounted) {
+  _ProviderSession get _providerSession =>
+      (_feeds['events'], _core.api.readySession);
+
+  void _refreshProviders([Set<String>? names]) {
+    final session = _providerSession;
+    if (_listingProviders == session) {
+      _listAgain = true;
       return;
     }
-    ref.read(providersProvider.notifier).setProvider(provider);
+    if (names != null && names.length < 4) {
+      for (final name in names) {
+        unawaited(_onLoaded(name, session));
+      }
+      return;
+    }
+    _listingProviders = session;
+    unawaited(_listProviders(session));
+  }
+
+  Future<void> _listProviders(_ProviderSession session) async {
+    bool current() => mounted && _providerSession == session;
+    final providers = ref.read(providersProvider.notifier);
+    do {
+      _listAgain = false;
+      try {
+        await providers.syncProviders(isCurrent: current);
+      } catch (error) {
+        _providerError(error);
+      }
+    } while (current() && _listAgain);
+    if (_listingProviders == session) _listingProviders = null;
+  }
+
+  Future<void> _onLoaded(String name, _ProviderSession session) async {
+    final providers = ref.read(providersProvider.notifier);
+    final revision = providers.revision;
+    try {
+      final provider = await _core.api.getExternalProvider(name);
+      if (mounted &&
+          _providerSession == session &&
+          revision == providers.revision) {
+        providers.setProvider(provider);
+      }
+    } catch (error) {
+      _providerError(error);
+    }
+  }
+
+  void _providerError(Object error) {
+    commonPrint.log(
+      'provider refresh: ${compactError(error)}',
+      logLevel: coreFailureLogLevel(error),
+    );
   }
 
   void _onLogs(List<LogEntry> entries) {
