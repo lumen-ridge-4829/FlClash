@@ -510,7 +510,10 @@ class AppLocalizationsKo extends AppLocalizations {
   }
 
   @override
-  String get project => '프로젝트';
+  String get project => '프로젝트 주소';
+
+  @override
+  String get originalProject => '원본 프로젝트';
 
   @override
   String get core => '코어';

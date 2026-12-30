@@ -511,7 +511,10 @@ class AppLocalizationsJa extends AppLocalizations {
   }
 
   @override
-  String get project => 'プロジェクト';
+  String get project => 'プロジェクトのリンク';
+
+  @override
+  String get originalProject => '元のプロジェクト';
 
   @override
   String get core => 'コア';
