@@ -472,37 +472,46 @@ class Groups extends _$Groups with AutoDisposeNotifierMixin {
 @Riverpod(keepAlive: true)
 class DelayDataSource extends _$DelayDataSource with AutoDisposeNotifierMixin {
   DelayMap? _owned;
-  DelayMap? _published;
 
   @override
-  DelayMap build() {
-    return {};
+  DelayMap build() => {};
+
+  @override
+  set value(DelayMap next) {
+    _owned = null;
+    state = next;
   }
+
+  DelayMap get _mutable => _owned ??= {
+    for (final entry in state.entries) entry.key: {...entry.value},
+  };
 
   void setDelay(Delay delay) => setDelays([delay]);
 
   /// Publishes a live view, so a dependent that keeps the map must copy it.
   void setDelays(Iterable<Delay> delays) {
-    final delayMap = _ownedDelayMap();
+    final delayMap = _mutable;
     var changed = false;
     for (final delay in delays) {
       if (delayMap[delay.url]?[delay.name] == delay.value) continue;
       (delayMap[delay.url] ??= {})[delay.name] = delay.value;
       changed = true;
     }
-    if (changed) {
-      value = _published = UnmodifiableMapView(delayMap);
-    }
+    if (changed) state = UnmodifiableMapView(delayMap);
   }
 
-  DelayMap _ownedDelayMap() {
-    final owned = _owned;
-    if (owned != null && identical(state, _published)) {
-      return owned;
+  void removeDelays(Iterable<(String, String)> keys) {
+    if (keys.isEmpty) return;
+    final delayMap = _mutable;
+    var changed = false;
+    for (final (url, name) in keys) {
+      final bucket = delayMap[url];
+      if (bucket == null || !bucket.containsKey(name)) continue;
+      bucket.remove(name);
+      if (bucket.isEmpty) delayMap.remove(url);
+      changed = true;
     }
-    return _owned = {
-      for (final entry in state.entries) entry.key: {...entry.value},
-    };
+    if (changed) state = UnmodifiableMapView(delayMap);
   }
 }
 

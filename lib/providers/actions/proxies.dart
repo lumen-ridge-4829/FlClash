@@ -40,6 +40,9 @@ class ProxiesAction extends _$ProxiesAction {
 
   @override
   void build() {
+    final worker = ref.read(proxyWorkerProvider);
+    worker.onListing = _removeStaleDelays;
+    ref.onDispose(() => worker.onListing = null);
     ref.onDispose(() => _delayWindow?.cancelled.complete());
     ref.onDispose(closeGroupsFeed);
     ref.listen(coreStatusProvider, (_, next) {
@@ -54,6 +57,9 @@ class ProxiesAction extends _$ProxiesAction {
     _delayWindow = null;
     window?.cancelled.complete();
     ref.read(pendingDelayTestsProvider.notifier).clear();
+    if (window != null) {
+      _removeStaleDelays();
+    }
   }
 
   void openGroupsFeed() {
@@ -235,8 +241,26 @@ class ProxiesAction extends _$ProxiesAction {
         .put(currentProfile.copyWith(unfoldSet: value));
   }
 
+  void _removeStaleDelays() {
+    final worker = ref.read(proxyWorkerProvider);
+    final source = ref.read(delayDataSourceProvider.notifier);
+    if (source.value.isEmpty) return;
+    final pending = ref.read(pendingDelayTestsProvider);
+    source.removeDelays([
+      for (final bucket in source.value.entries)
+        for (final name in bucket.value.keys)
+          if (!worker.acceptsDelay(name) &&
+              (pending.isEmpty ||
+                  !pending.containsKey(delayTestKey(bucket.key, name))))
+            (bucket.key, name),
+    ]);
+  }
+
   void setDelays(Iterable<Delay> delays) {
-    ref.read(delayDataSourceProvider.notifier).setDelays(delays);
+    final worker = ref.read(proxyWorkerProvider);
+    ref
+        .read(delayDataSourceProvider.notifier)
+        .setDelays(delays.where((delay) => worker.acceptsDelay(delay.name)));
   }
 
   Future<void> changeProxy({
@@ -478,6 +502,11 @@ class ProxiesAction extends _$ProxiesAction {
           return;
         }
         pending.finish(target.key);
+        if (!ref.read(proxyWorkerProvider).acceptsDelay(target.proxyName)) {
+          ref.read(delayDataSourceProvider.notifier).removeDelays([
+            (target.testUrl, target.proxyName),
+          ]);
+        }
         if (window.probes.isEmpty) {
           _delayWindow = null;
         }
@@ -505,7 +534,7 @@ class ProxiesAction extends _$ProxiesAction {
         abort: window.cancelled.future,
       );
       if (!window.cancelled.isCompleted) {
-        ref.read(delayDataSourceProvider.notifier).setDelay(delayOf(result));
+        setDelays([delayOf(result)]);
       }
     } catch (error) {
       if (window.cancelled.isCompleted) {
