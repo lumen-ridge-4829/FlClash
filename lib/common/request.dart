@@ -153,8 +153,9 @@ class Request {
   }) async {
     final release = await newestRelease(channel);
     final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
-    final installed = installedReleaseVersion(installedVersion);
-    return remote != null && remote > installed ? release : null;
+    if (remote == null || !remote.isPublished) return null;
+    if (channel == UpdateChannel.stable && remote.isPrerelease) return null;
+    return remote > installedReleaseVersion(installedVersion) ? release : null;
   }
 
   Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {

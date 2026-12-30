@@ -22,7 +22,7 @@ int androidBuildNumber({
       version.isPrerelease ||
       !version.isPublished ||
       version.toString() != tag) {
-    throw FormatException('Expected a stable vX.Y.Z tag', tag);
+    throw FormatException('Expected a stable vX.Y.Z or vX.Y.Z-fix.N tag', tag);
   }
   final hour = now.toUtc().toIso8601String().substring(0, 13);
   var build = max(

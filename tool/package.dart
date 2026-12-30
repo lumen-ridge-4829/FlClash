@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:fl_clash/common/release_asset.dart';
+import 'package:fl_clash/common/release_version.dart';
 import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
@@ -137,6 +138,7 @@ List<String> flutterBuildArguments(
   required bool verbose,
 }) {
   final android = context.os == ReleaseOs.android;
+  final forkRevision = ReleaseVersion.tryParse(context.version)?.fix ?? 0;
   final split = androidArches.where((arch) => arch != ReleaseArch.universal);
   return [
     'build',
@@ -148,7 +150,7 @@ List<String> flutterBuildArguments(
       split.map((arch) => androidFlutterTargets[arch]!).join(','),
     ],
     '--build-name',
-    context.buildName,
+    android && forkRevision > 0 ? context.version : context.buildName,
     '--build-number',
     context.buildNumber,
     if (verbose) '--verbose',

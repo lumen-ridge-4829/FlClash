@@ -1,5 +1,6 @@
 // tool/publish.dart imports this on the plain Dart VM.
 
+/// A fork revision follows its upstream stable release, before the next patch.
 /// `+M` rebuilds a prerelease after a fix: it only breaks a precedence tie, so
 /// `-pre.3` is offered `-pre.3+1` and nothing ranks it above `-pre.4`.
 final class ReleaseVersion implements Comparable<ReleaseVersion> {
@@ -7,6 +8,7 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
     this.major,
     this.minor,
     this.patch, {
+    this.fix = 0,
     this.prerelease = const [],
     this.build = 0,
   });
@@ -14,6 +16,7 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
   final int major;
   final int minor;
   final int patch;
+  final int fix;
   final List<String> prerelease;
   final int build;
 
@@ -21,14 +24,24 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
     r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+(\d+))?$',
   );
 
+  static final _fixNumber = RegExp(r'^[1-9]\d*$');
+
   static ReleaseVersion? tryParse(String tag) {
     final match = _pattern.firstMatch(tag.trim());
     if (match == null) return null;
+    final suffix = match[4]?.split('.') ?? const <String>[];
+    final fix = switch (suffix) {
+      ['fix', final number] when _fixNumber.hasMatch(number) => int.tryParse(
+        number,
+      ),
+      _ => null,
+    };
     return ReleaseVersion(
       int.parse(match[1]!),
       int.parse(match[2]!),
       int.parse(match[3]!),
-      prerelease: match[4]?.split('.') ?? const [],
+      fix: fix ?? 0,
+      prerelease: fix == null ? suffix : const [],
       build: match[5] == null ? 0 : int.parse(match[5]!),
     );
   }
@@ -54,6 +67,7 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
       (major, other.major),
       (minor, other.minor),
       (patch, other.patch),
+      (fix, other.fix),
     ]) {
       if (a != b) return a.compareTo(b);
     }
@@ -73,9 +87,10 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
 
   @override
   String toString() {
+    final revision = fix == 0 ? '' : '-fix.$fix';
     final pre = prerelease.isEmpty ? '' : '-${prerelease.join('.')}';
     final rebuild = build == 0 ? '' : '+$build';
-    return 'v$major.$minor.$patch$pre$rebuild';
+    return 'v$major.$minor.$patch$revision$pre$rebuild';
   }
 }
 

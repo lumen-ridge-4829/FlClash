@@ -20,6 +20,51 @@ void main() {
       expect((shuffled..sort((a, b) => _v(a).compareTo(_v(b)))), ordered);
     });
 
+    test(
+      'orders fork revisions after their baseline and before the next patch',
+      () {
+        const order = [
+          'v0.9.7-pre.1',
+          'v0.9.7-pre.2',
+          'v0.9.7',
+          'v0.9.7-fix.1',
+          'v0.9.7-fix.2',
+          'v0.9.7-fix.10',
+          'v0.9.8-pre.1',
+          'v0.9.8',
+          'v0.9.8-fix.1',
+        ];
+        expect(releaseTagsNewestFirst(order), order.reversed.toList());
+        for (var i = 1; i < order.length; i++) {
+          final before = _v(order[i - 1]);
+          final after = _v(order[i]);
+          expect(before.comparePrecedence(after), lessThan(0));
+          expect(after, greaterThan(before));
+        }
+        for (final tag in order.where((tag) => tag.contains('-fix.'))) {
+          final version = _v(tag);
+          expect(version.isPrerelease, isFalse);
+          expect(version.isPublished, isTrue);
+          expect(version.toString(), tag);
+          expect(_v(tag.substring(1)).compareTo(version), 0);
+        }
+      },
+    );
+
+    test('only a positive numbered fix without a rebuild is published', () {
+      for (final suffix in [
+        'fix',
+        'fix.0',
+        'fix.01',
+        'fix.x',
+        'fix.-1',
+        'fix.1.2',
+        'fix.1+1',
+      ]) {
+        expect(_v('v0.9.7-$suffix').isPublished, isFalse, reason: suffix);
+      }
+    });
+
     test('ranks a rebuild above its prerelease and below the next one', () {
       expect(_v('v1.2.0-pre.2+1'), greaterThan(_v('v1.2.0-pre.2')));
       expect(_v('v1.2.0-pre.2+2'), greaterThan(_v('v1.2.0-pre.2+1')));
@@ -49,7 +94,7 @@ void main() {
       );
     });
 
-    test('publishes only a release and a numbered pre', () {
+    test('publishes stable and numbered pre tags', () {
       expect(_v('v1.2.0').isPublished, isTrue);
       expect(_v('v1.2.0-pre.1').isPublished, isTrue);
       expect(_v('v1.2.0-pre.1+2').isPublished, isTrue);

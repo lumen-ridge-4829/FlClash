@@ -3,7 +3,7 @@ name: build
 on:
   push:
     branches: [fix]
-    tags: ['v*']
+    tags: ['v*-fix.*']
   pull_request:
     branches: [fix]
   workflow_dispatch:
@@ -232,6 +232,8 @@ jobs:
 
   upload:
     name: Publish stable GitHub Release
+    env:
+      IS_STABLE: 'true'
     if: *release
     needs: [dart, android, build]
     permissions:
@@ -250,7 +252,7 @@ jobs:
           body_path: release.md
           draft: false
           prerelease: false
-          make_latest: 'true'
+          make_latest: ${{ env.IS_STABLE }}
           fail_on_unmatched_files: true
           files: |
             dist/FlClash-*-android-arm64.apk

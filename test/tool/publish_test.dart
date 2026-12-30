@@ -221,15 +221,15 @@ void main() {
     });
   });
 
-  YamlMap workflowJobs() {
-    final workflow =
-        loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
-            as YamlMap;
-    return workflow['jobs'] as YamlMap;
+  YamlMap workflow() {
+    return loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
+        as YamlMap;
   }
 
   test('only fork tag pushes may sign or publish after both gates', () {
-    final jobs = workflowJobs();
+    final build = workflow();
+    expect(build['on']['push']['tags'], ['v*-fix.*']);
+    final jobs = build['jobs'] as YamlMap;
     expect(jobs.keys, unorderedEquals(['dart', 'android', 'build', 'upload']));
     final guard = jobs['build']['if'] as String;
     expect(guard, contains("github.repository == 'lumen-ridge-4829/FlClash'"));
@@ -242,14 +242,16 @@ void main() {
   });
 
   test('publishes the stable ARM64 files and release notes', () {
-    final steps = workflowJobs()['upload']['steps'] as YamlList;
+    final upload = workflow()['jobs']['upload'] as YamlMap;
+    final steps = upload['steps'] as YamlList;
     final release = steps.cast<YamlMap>().singleWhere(
       (step) => step['name'] == 'Release',
     );
     final inputs = release['with'] as YamlMap;
     expect(inputs['body_path'], 'release.md');
     expect(inputs['prerelease'], false);
-    expect(inputs['make_latest'], 'true');
+    expect(upload['env']['IS_STABLE'], 'true');
+    expect(inputs['make_latest'], r'${{ env.IS_STABLE }}');
     expect((inputs['files'] as String).trim().split('\n'), [
       'dist/FlClash-*-android-arm64.apk',
       'dist/FlClash-*-SHA256SUMS',

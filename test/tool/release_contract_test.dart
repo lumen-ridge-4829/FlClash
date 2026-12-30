@@ -1,6 +1,7 @@
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:fl_clash/common/app_update.dart';
 import 'package:fl_clash/common/changelog.dart';
 import 'package:fl_clash/common/package.dart';
@@ -20,27 +21,64 @@ import '../../tool/src/package/release_contract.dart';
 import '../../tool/src/package/steps.dart';
 import '../../tool/src/package/version.dart';
 
-const _tag = 'v0.9.8';
-const _apk = 'FlClash-0.9.8-android-arm64.apk';
-const _sums = 'FlClash-0.9.8-SHA256SUMS';
-
-class _Request extends Request {
-  @override
-  Future<Map<String, dynamic>> latestRelease() async => {'tag_name': _tag};
-}
+const _tag = 'v0.9.7-fix.1';
+const _apk = 'FlClash-0.9.7-fix.1-android-arm64.apk';
+const _sums = 'FlClash-0.9.7-fix.1-SHA256SUMS';
 
 void main() {
   final root = Directory.current.path;
 
-  test('Stable offers the first fork release only to older versions', () async {
-    final request = _Request();
-    Future<Map<String, dynamic>?> check(String version) =>
-        request.checkForUpdate(UpdateChannel.stable, installedVersion: version);
+  for (final channel in [UpdateChannel.stable, UpdateChannel.pre]) {
+    test('$channel offers each fork update only to older builds', () async {
+      var latest = _tag;
+      final request = Request();
+      Map<String, Object> published(String tag) => {
+        'tag_name': tag,
+        'draft': false,
+        'prerelease': false,
+        'assets': [
+          {'name': updateChecksumsName(tag)},
+        ],
+      };
+      request.dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            const path = '/repos/$releaseRepository/releases';
+            final stable = channel == UpdateChannel.stable;
+            expect(options.uri.path, stable ? '$path/latest' : path);
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: stable
+                    ? published(latest)
+                    : [published('v0.9.7'), published(latest)],
+              ),
+            );
+          },
+        ),
+      );
+      Future<String?> check(String installed) async {
+        final update = await request.checkForUpdate(
+          channel,
+          installedVersion: installed,
+        );
+        return update?['tag_name'] as String?;
+      }
 
-    expect(await check('0.9.7'), {'tag_name': _tag});
-    expect(await check('0.9.8'), isNull);
-    expect(await check('0.9.9'), isNull);
-  });
+      expect(await check('0.9.7-pre.2'), _tag);
+      expect(await check('0.9.7'), _tag);
+      expect(await check('0.9.7-fix.1'), isNull);
+      expect(await check('0.9.8-pre.1'), isNull);
+      latest = 'v0.9.7-fix.2';
+      expect(await check('0.9.7-fix.1'), latest);
+      expect(await check('0.9.7-fix.2'), isNull);
+      latest = 'v0.9.8-fix.1';
+      expect(await check('0.9.7-fix.2'), latest);
+      expect(await check('0.9.8'), latest);
+      expect(await check('0.9.8-fix.1'), isNull);
+    });
+  }
 
   test('the release page and the updater agree on both download URLs', () {
     const base =
@@ -55,6 +93,7 @@ void main() {
     }
     final notes = parseReleaseChangelog(body)!;
     expect(notes.tag, _tag);
+    expect(notes.prerelease, isFalse);
     final text = notes.visibleGroups.single.entries.single.text;
     expect(text, contains('下载'));
     expect(text, contains('Download'));
@@ -98,17 +137,23 @@ void main() {
           {'tag_name': _tag, 'body': androidReleaseNotes(root, _tag, first)},
           {'tag_name': 'v1.0.0', 'draft': true},
         ];
-        expect(build('v0.9.9', releases: releases), first + 1);
+        expect(build('v0.9.7-fix.2', releases: releases), first + 1);
+        expect(build('v0.9.8-fix.1', releases: releases), first + 1);
         expect(() => build(_tag, releases: releases), throwsStateError);
         expect(() => build('v0.9.7', releases: releases), throwsStateError);
       },
     );
 
     test('accepts only canonical stable tags the packager can name', () {
-      expect(checkReleaseTag(_tag), _tag);
+      for (final tag in ['v0.9.7', _tag, 'v0.9.7-fix.2', 'v0.9.8-fix.1']) {
+        expect(checkReleaseTag(tag), tag);
+      }
       expect(build(_tag), greaterThan(2026112401));
       for (final tag in [
         'v0.9.7-r1',
+        'v0.9.7-fix.0',
+        'v0.9.7-fix.01',
+        'v0.9.7-fix.1+1',
         'v0.9.7+1',
         'v0.9.8-pre.1',
         'v0.09.8',
@@ -151,10 +196,21 @@ void main() {
         version: releaseVersionOfTag(_tag),
         channel: args['env'] as String,
         commit: 'c' * 40,
-        pubspecVersion: '0.9.8+2026123002',
+        pubspecVersion: '0.9.7+2026123002',
         description: '',
         outputDirectory: temp.path,
       );
+      final flutter = package.flutterBuildArguments(
+        context,
+        androidArches: arches,
+        verbose: false,
+      );
+      expect(flutter[flutter.indexOf('--build-name') + 1], _tag.substring(1));
+      expect(flutter[flutter.indexOf('--build-number') + 1], '2026123002');
+      expect(package.buildDefines(env: context.channel, tag: _tag), {
+        'APP_ENV': 'stable',
+        'RELEASE_TAG': _tag,
+      });
       final plan = package.planTarget(context, 'apk', androidArches: arches);
       final artifact = plan.artifacts.single;
       apk = File(context.outputPath(artifact.name))..writeAsStringSync('apk');

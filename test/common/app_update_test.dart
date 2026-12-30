@@ -62,6 +62,24 @@ void main() {
     });
   });
 
+  test(
+    'fork versions keep the revision in the UI and both ARM64 downloads',
+    () {
+      final asset = selfUpdateAssetFor(Abi.androidArm64, replaceable: false)!;
+      for (final version in ['0.9.7-fix.1', '0.9.7-fix.2', '0.9.8-fix.1']) {
+        final tag = 'v$version';
+        expect(installedReleaseVersion(version, builtTag: '').toString(), tag);
+        expect(installedVersionName(version, builtTag: tag), version);
+        expect(namesReleaseFiles(tag), isTrue);
+        expect(
+          updateAssetName(tag, asset),
+          'FlClash-$version-android-arm64.apk',
+        );
+        expect(updateChecksumsName(tag), 'FlClash-$version-SHA256SUMS');
+      }
+    },
+  );
+
   test('asks for the files a rebuild tag published', () {
     final asset = selfUpdateAssetFor(Abi.androidArm64, replaceable: false)!;
 
