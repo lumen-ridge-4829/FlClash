@@ -18,6 +18,7 @@ import 'package:fl_clash/providers/mitm.dart';
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/views/dashboard/widgets/profile_detail.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,9 @@ import '../helpers/preferences.dart';
 import '../helpers/test_database_providers.dart';
 import '../helpers/test_profiles.dart';
 import '../helpers/test_app.dart';
+
+part 'core_manager_batches.dart';
+part 'core_manager_refreshes.dart';
 
 const _nullProfileSetupState = SetupState(
   profileId: null,
@@ -1863,9 +1867,9 @@ void main() {
     });
   });
 
-  testWidgets('a loaded provider event refreshes that provider', (
-    tester,
-  ) async {
+  group('Core event batches', _batchTests);
+
+  testWidgets('one loaded provider refreshes only itself', (tester) async {
     final harness = _harness();
     final container = await _pumpConnected(tester, harness);
     ExternalProvider provider(int count) => ExternalProvider(
@@ -1876,16 +1880,10 @@ void main() {
       updateAt: DateTime.fromMillisecondsSinceEpoch(0),
     );
     container.read(providersProvider.notifier).value = [provider(1)];
-    when(() => harness.mocks.api.provider('sub')).thenAnswer(
-      (_) async => const ProviderInfo(
-        name: 'sub',
-        type: ProviderKindDto.proxy,
-        vehicleType: 'HTTP',
-        count: 5,
-        path: '',
-        updatedAt: 0,
-      ),
-    );
+    final api = harness.mocks.api;
+    clearInteractions(api);
+    final refreshed = _providerInfo('sub', 5);
+    when(() => api.provider('sub')).thenAnswer((_) async => refreshed);
 
     harness.feeds.events.add(const [
       ResourceUpdateEvent(
@@ -1898,6 +1896,8 @@ void main() {
     await tester.pump();
 
     expect(container.read(providersProvider).single.count, 5);
+    verify(() => api.provider('sub')).called(1);
+    verifyNever(api.providers);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

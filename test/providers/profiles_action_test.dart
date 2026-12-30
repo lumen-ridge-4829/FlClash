@@ -18,6 +18,7 @@ import 'package:yaml/yaml.dart';
 
 import '../helpers/app_paths.dart';
 import '../helpers/core_mocks.dart';
+import '../helpers/database.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
 
@@ -77,6 +78,58 @@ void main() {
     final config = loadYaml(await (await profile.file).readAsString()) as Map;
     return [for (final proxy in config['proxies'] as List) proxy as Map];
   }
+
+  test('selection updates use the latest profile and skip unchanged picks', () {
+    final profile = Profile.normal(
+      label: 'current',
+    ).copyWith(selectedMap: const {'old': 'gone', 'keep': 'saved'});
+    container.read(profilesProvider.notifier).put(profile);
+    final action = container.read(profilesActionProvider.notifier);
+    var writes = 0;
+    container.listen(profilesProvider, (_, _) => writes++);
+    action.setSelection(profile.id, 'first', 'one');
+    expect(writes, 1);
+    action.setSelections(profile.id, {'old': null, 'second': 'two'});
+    expect(writes, 2);
+    expect(container.read(profilesProvider).single.selectedMap, {
+      'keep': 'saved',
+      'first': 'one',
+      'second': 'two',
+    });
+    action.setSelections(profile.id, {'old': '', 'second': 'two'});
+    action.setSelections(profile.id + 1, {'second': 'missing'});
+    expect(writes, 2);
+  });
+
+  test(
+    'a failed selection batch rolls back all its optimistic picks',
+    () async {
+      final database = useTestDatabase();
+      final scoped = ProviderContainer();
+      addTearDown(scoped.dispose);
+      final profile = Profile.normal(
+        label: 'saved',
+      ).copyWith(selectedMap: const {'old': 'kept'});
+      await database.profilesDao.setAll([profile]);
+      scoped.listen(profilesProvider, (_, _) {});
+      await scoped.read(profilesStreamProvider.future);
+      await scoped.pump();
+      await database.customStatement('DROP TABLE profiles');
+
+      scoped.read(profilesActionProvider.notifier).setSelections(profile.id, {
+        'old': '',
+        'new': 'optimistic',
+      });
+      expect(scoped.read(profilesProvider).single.selectedMap, {
+        'new': 'optimistic',
+      });
+      await pumpEventQueue();
+      expect(
+        scoped.read(profilesProvider).single.selectedMap,
+        profile.selectedMap,
+      );
+    },
+  );
 
   group('addProfileFromLink with a share link', () {
     test('saves a file profile named after the proxy it holds', () async {

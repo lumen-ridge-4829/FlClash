@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+part 'external_providers.dart';
 part 'generated/app.g.dart';
 
 @Riverpod(keepAlive: true)
@@ -240,26 +241,6 @@ class RequestCount extends _$RequestCount with AutoDisposeNotifierMixin {
   @override
   int build() {
     return 0;
-  }
-}
-
-@Riverpod(keepAlive: true)
-class Providers extends _$Providers with AutoDisposeNotifierMixin {
-  @override
-  List<ExternalProvider> build() {
-    return [];
-  }
-
-  void setProvider(ExternalProvider? provider) {
-    if (provider == null) return;
-    final index = value.indexWhere((item) => item.name == provider.name);
-    if (index == -1) return;
-    final newState = List<ExternalProvider>.from(value)..[index] = provider;
-    value = newState;
-  }
-
-  Future<void> syncProviders() async {
-    value = await ref.read(coreHandlerProvider).api.getExternalProviders();
   }
 }
 
