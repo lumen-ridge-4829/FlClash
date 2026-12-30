@@ -124,11 +124,32 @@ final class Recipe {
 
   @override
   bool operator ==(Object other) =>
-      other is Recipe &&
-      const DeepCollectionEquality().equals(toJson(), other.toJson());
+      identical(this, other) ||
+      other is Recipe && _sameJson(toJson(), other.toJson());
 
   @override
   int get hashCode => const DeepCollectionEquality().hash(toJson());
+}
+
+bool _sameJson(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map<String, Object?> && b is Map<String, Object?>) {
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      final value = b[key];
+      if (value == null && !b.containsKey(key)) return false;
+      if (!_sameJson(a[key], value)) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameJson(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return const DeepCollectionEquality().equals(a, b);
 }
 
 /// A bound script whose file is gone still goes to the Core, which refuses it,
