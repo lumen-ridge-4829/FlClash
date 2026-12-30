@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
-import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/file.dart';
 import 'package:fl_clash/common/macos_update.dart';
 import 'package:fl_clash/common/path.dart';
@@ -124,12 +123,15 @@ String installedVersionName(
 
 Future<bool> openReleasePage(String tag) {
   return launchReleasePage(
-    Uri.https('github.com', '/$repository/releases/tag/$tag'),
+    Uri.https('github.com', '/$releaseRepository/releases/tag/$tag'),
   );
 }
 
 Uri releaseAssetUri(String tag, String name) {
-  return Uri.https('github.com', '/$repository/releases/download/$tag/$name');
+  return Uri.https(
+    'github.com',
+    '/$releaseRepository/releases/download/$tag/$name',
+  );
 }
 
 Future<String> fileSha256(String path) {

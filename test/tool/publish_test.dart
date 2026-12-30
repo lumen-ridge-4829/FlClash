@@ -228,42 +228,31 @@ void main() {
     return workflow['jobs'] as YamlMap;
   }
 
-  YamlList releaseSteps() => workflowJobs()['upload']['steps'] as YamlList;
-
-  test('a release waits for every check a push runs', () {
+  test('only fork tag pushes may sign or publish after both gates', () {
     final jobs = workflowJobs();
-    final checks = jobs['dart']['if'];
-    final gated = [
-      for (final MapEntry(:key, :value) in jobs.entries)
-        if ((value as YamlMap)['if'] == checks) key,
-    ];
-
-    expect(gated, contains('rust-core'));
-    expect(jobs['upload']['needs'] as YamlList, containsAll(gated));
+    expect(jobs.keys, unorderedEquals(['dart', 'android', 'build', 'upload']));
+    final guard = jobs['build']['if'] as String;
+    expect(guard, contains("github.repository == 'lumen-ridge-4829/FlClash'"));
+    expect(guard, contains("github.event_name == 'push'"));
+    expect(guard, contains("startsWith(github.ref, 'refs/tags/v')"));
+    expect(jobs['upload']['if'], guard);
+    expect(jobs['build']['needs'], containsAll(['dart', 'android']));
+    expect(jobs['upload']['needs'], containsAll(['build', 'dart', 'android']));
+    expect(jobs['upload']['permissions']['contents'], 'write');
   });
 
-  test('a release is announced once its packages are out, and pruned last', () {
-    final steps = [
-      for (final step in releaseSteps()) (step as YamlMap)['name'] as String?,
-    ];
-    int at(String name) {
-      expect(steps, contains(name));
-      return steps.indexOf(name);
-    }
-
-    final announced = at('Post to Telegram');
-    expect(announced, greaterThan(at('Release')));
-    expect(announced, greaterThan(at('Push to Homebrew tap')));
-    expect(announced, greaterThan(at('Push to fdroid repo')));
-    expect(at('Delete superseded prereleases'), steps.length - 1);
-  });
-
-  test('the prune fails when a page of the release list does', () {
-    final prune = releaseSteps().cast<YamlMap>().singleWhere(
-      (step) => step['name'] == 'Delete superseded prereleases',
+  test('publishes the stable ARM64 files and release notes', () {
+    final steps = workflowJobs()['upload']['steps'] as YamlList;
+    final release = steps.cast<YamlMap>().singleWhere(
+      (step) => step['name'] == 'Release',
     );
-
-    expect(prune['run'], contains('gh api --paginate'));
-    expect(prune['shell'], 'bash', reason: 'GitHub adds pipefail to bash');
+    final inputs = release['with'] as YamlMap;
+    expect(inputs['body_path'], 'release.md');
+    expect(inputs['prerelease'], false);
+    expect(inputs['make_latest'], 'true');
+    expect((inputs['files'] as String).trim().split('\n'), [
+      'dist/FlClash-*-android-arm64.apk',
+      'dist/FlClash-*-SHA256SUMS',
+    ]);
   });
 }

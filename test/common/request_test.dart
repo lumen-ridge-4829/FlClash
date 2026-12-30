@@ -260,8 +260,8 @@ void main() {
       };
     }
 
-    const api = 'api.github.com/repos/$repository/releases';
-    const feed = 'github.com/$repository/releases.atom';
+    const api = 'api.github.com/repos/$releaseRepository/releases';
+    const feed = 'github.com/$releaseRepository/releases.atom';
 
     test('stable reads only the latest release', () async {
       final request = requestAnswering({
@@ -405,7 +405,7 @@ void main() {
 
     String entryOf(String tag) =>
         '<entry><link rel="alternate" type="text/html" '
-        'href="https://github.com/$repository/releases/tag/'
+        'href="https://github.com/$releaseRepository/releases/tag/'
         '${Uri.encodeComponent(tag)}"/></entry>';
 
     String feedOf(List<String> tags) => [
@@ -489,7 +489,7 @@ void main() {
 
     tearDown(() => directory.delete(recursive: true));
 
-    const release = '/$repository/releases/download/v1.2.3';
+    const release = '/$releaseRepository/releases/download/v1.2.3';
     final sumsPath = '$release/${updateChecksumsName('v1.2.3')}';
 
     Request requestAt(Map<String, ResponseBody Function()> byPath) {

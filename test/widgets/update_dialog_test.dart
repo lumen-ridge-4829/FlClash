@@ -508,7 +508,7 @@ void main() {
 
       expect(container.read(appUpdateStateProvider), isA<UpdateIdle>());
       expect(launched, [
-        Uri.parse('https://github.com/$repository/releases/tag/v0.8.96'),
+        Uri.parse('https://github.com/$releaseRepository/releases/tag/v0.8.96'),
       ]);
       expect(
         printed,

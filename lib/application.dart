@@ -192,9 +192,7 @@ class ApplicationState extends ConsumerState<Application> {
               child: child!,
             );
           },
-          title: system.isAndroid && !ref.watch(isDeveloperBuildProvider)
-              ? 'FlClash Custom'
-              : appTitle(developerBuild: ref.watch(isDeveloperBuildProvider)),
+          title: appTitle(developerBuild: ref.watch(isDeveloperBuildProvider)),
           locale: getLocaleForString(locale),
           supportedLocales: AppLocalizations.supportedLocales,
           themeMode: themeProps.themeMode,

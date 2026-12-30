@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 
+const releaseRepository = 'lumen-ridge-4829/FlClash';
 const releaseFilePrefix = 'FlClash';
 
 /// The Core executable beside the app, without the platform's extension.
@@ -69,7 +70,6 @@ typedef SelfUpdateAsset = ({
   String extension,
 });
 
-/// The release matrix in .github/workflows/build.yaml builds each of these.
 /// [replaceable] says the running desktop install is one the updater can
 /// replace: the Windows build Inno Setup installed, or a macOS app bundle
 /// this user can write.

@@ -7,6 +7,8 @@ import 'package:fl_clash/common/app_update.dart';
 import 'package:fl_clash/common/release_asset.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../helpers/app_paths.dart';
+
 void main() {
   String? nameOn(Abi abi, {required bool replaceable}) {
     final asset = selfUpdateAssetFor(abi, replaceable: replaceable);
@@ -73,7 +75,10 @@ void main() {
     );
   });
 
-  test('a test runner outside an app bundle has nothing to replace', () {
+  test('a test runner outside an app bundle has nothing to replace', () async {
+    final root = await Directory.systemTemp.createTemp('update_test');
+    addTearDown(() => root.delete(recursive: true));
+    await useAppPaths(root);
     expect(selfUpdateAsset, isNull);
   });
 

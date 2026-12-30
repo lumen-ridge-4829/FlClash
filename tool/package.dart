@@ -361,11 +361,11 @@ Future<int> _merge(List<String> arguments) async {
   return 0;
 }
 
-int _check(List<String> arguments) {
+Future<int> _check(List<String> arguments) async {
   if (arguments.length != 1) {
-    throw const PackageError('check takes one merged directory');
+    throw const PackageError('check takes one release directory');
   }
-  final failures = releaseContractFailures(
+  final failures = await releaseContractFailures(
     Directory.current.path,
     arguments.single,
   );
@@ -373,10 +373,7 @@ int _check(List<String> arguments) {
     stderr.writeln(failure);
   }
   if (failures.isNotEmpty) {
-    throw PackageError(
-      '${arguments.single} lacks ${failures.length} file(s) the site, '
-      'release notes, Homebrew cask or in-app updater look up by name',
-    );
+    throw const PackageError('Android ARM64 release checks failed');
   }
   stdout.writeln('${arguments.single} serves every name it is looked up by');
   return 0;
@@ -389,7 +386,7 @@ Future<void> main(List<String> arguments) async {
       exit(await _merge(arguments.skip(1).toList()));
     }
     if (arguments.firstOrNull == 'check') {
-      exit(_check(arguments.skip(1).toList()));
+      exit(await _check(arguments.skip(1).toList()));
     }
     final results = parser.parse(arguments);
     if (results['help'] as bool) {

@@ -4,7 +4,8 @@ import 'package:fl_clash/common/constant.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yaml/yaml.dart';
 
-String _read(String path) => File(path).readAsStringSync();
+String _read(String path) =>
+    File(path).readAsStringSync().replaceAll('\r\n', '\n');
 
 YamlMap _yaml(String path) => loadYaml(_read(path)) as YamlMap;
 
@@ -103,14 +104,21 @@ void main() {
     );
   });
 
-  test('Android installs and labels the launcher as the app', () {
+  test('Android uses the original app identity and release signing', () {
+    final strings = _read('android/common/src/main/res/values/strings.xml');
+    expect(strings, contains('<string name="app_name">$appName</string>'));
     expect(
-      _read('android/common/src/main/res/values/strings.xml'),
-      contains('<string name="app_name">$appName</string>'),
+      strings,
+      contains('<string name="service_channel_name">$appName Service</string>'),
     );
+    final gradle = _read('android/app/build.gradle.kts');
+    expect(gradle, contains('applicationId = "$packageName"'));
     expect(
-      _read('android/app/build.gradle.kts'),
-      contains('applicationId = "$packageName"'),
+      gradle,
+      contains('signingConfig = signingConfigs.getByName("release")'),
     );
+    expect(gradle, isNot(contains('signingConfigs.getByName("debug")')));
+    final debug = _read('android/app/src/debug/AndroidManifest.xml');
+    expect('android:label="$appName Debug"'.allMatches(debug), hasLength(2));
   });
 }

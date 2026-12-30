@@ -171,7 +171,7 @@ class Request {
     try {
       for (var page = 1; page <= _releasePages; page++) {
         final response = await dio.get<List<dynamic>>(
-          'https://api.github.com/repos/$repository/releases',
+          'https://api.github.com/repos/$releaseRepository/releases',
           queryParameters: {'per_page': _releasesPerPage, 'page': page},
           options: Options(responseType: ResponseType.json),
         );
@@ -200,7 +200,7 @@ class Request {
       );
     }
     final response = await dio.get<String>(
-      'https://github.com/$repository/releases.atom',
+      'https://github.com/$releaseRepository/releases.atom',
       options: Options(responseType: ResponseType.plain),
     );
     for (final tag in _candidates(releaseTagsOfFeed(response.data ?? ''))) {
@@ -238,7 +238,7 @@ class Request {
   Future<Map<String, dynamic>> latestRelease() async {
     try {
       final response = await dio.get<Map<String, dynamic>>(
-        'https://api.github.com/repos/$repository/releases/latest',
+        'https://api.github.com/repos/$releaseRepository/releases/latest',
         options: Options(responseType: ResponseType.json),
       );
       return response.data!;
@@ -249,7 +249,7 @@ class Request {
       );
     }
     final response = await dio.get<void>(
-      'https://github.com/$repository/releases/latest',
+      'https://github.com/$releaseRepository/releases/latest',
       options: Options(
         followRedirects: false,
         validateStatus: (status) => status != null && status < 400,
