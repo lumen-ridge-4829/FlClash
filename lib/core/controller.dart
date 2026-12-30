@@ -111,7 +111,11 @@ extension type CoreController._(CoreBackend _backend) implements CoreBackend {
   /// a saved profile before it applies, so whether it applies is the apply's.
   Future<String?> validateConfig(String path) async {
     try {
-      await api.previewProfile(Recipe(source: path), document: true);
+      final recipe = Recipe(source: path);
+      final preview = await api.previewProfile(recipe);
+      if (preview.digest?.trim().isEmpty ?? true) {
+        await api.previewProfile(recipe, document: true);
+      }
       return null;
     } on CoreMethodException catch (error) {
       if (error.kind != 'rejected') rethrow;

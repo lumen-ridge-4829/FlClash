@@ -119,9 +119,13 @@ class IconSetsDao extends DatabaseAccessor<Database> with _$IconSetsDaoMixin {
     where: (t) => t.id.equals(id),
   );
 
-  Selectable<IconSet> query() {
+  Future<IconSet?> findByUrl(String url) async =>
+      (await query(url: url).get()).firstOrNull;
+
+  Selectable<IconSet> query({String? url}) {
     return iconSets.readable(
       (row) => row.toIconSet(),
+      where: url == null ? null : (t) => t.url.equals(url),
       orderBy: [
         (t) => OrderingTerm(expression: t.order, nulls: NullsOrder.last),
         (t) => OrderingTerm.asc(t.id),

@@ -28,16 +28,14 @@ void main() {
   test('the rules in force are listed again each time the Core connects, '
       'and kept while it is away', () async {
     final mocks = coreMocks();
+    final api = mocks.api;
     var calls = 0;
-    when(mocks.api.ruleList).thenAnswer((_) async {
+    when(() => api.readRuleList(RuleTable.fromJson)).thenAnswer((_) async {
       calls++;
-      return calls == 1
-          ? throw StateError('stopped')
-          : {
-              'rules': [
-                {'type': 'MATCH', 'payload': '', 'target': 'DIRECT'},
-              ],
-            };
+      if (calls == 1) {
+        throw StateError('stopped');
+      }
+      return RuleTable.of(const [(type: 'MATCH', payload: '')]);
     });
     final container = ProviderContainer(
       overrides: [

@@ -558,6 +558,7 @@ class ProfilesAction extends _$ProfilesAction {
     final appLocalizations = currentAppLocalizations;
     final decoded = await _core.decodeShareLinks(links);
     final taken = {...reservedCustomProxyNames};
+    final nextSuffix = <String, int>{};
     final proxies = <Map<String, dynamic>>[];
     for (final (index, definitions) in decoded.indexed) {
       if (definitions.isEmpty) {
@@ -568,7 +569,11 @@ class ProfilesAction extends _$ProfilesAction {
         );
       }
       for (final definition in definitions) {
-        final name = freeProxyName(linkProxyName(definition), taken);
+        final name = freeProxyName(
+          linkProxyName(definition),
+          taken,
+          nextSuffix: nextSuffix,
+        );
         proxies.add({...definition, 'name': name});
       }
     }

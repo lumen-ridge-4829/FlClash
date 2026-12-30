@@ -151,14 +151,14 @@ class ConnectionBook {
   }
 
   ({List<TrackerInfo> trackers, Int64List details}) read() {
-    final opens = _open.values.toList(growable: false);
-    final details = Int64List(opens.length);
-    for (final (index, open) in opens.indexed) {
+    final details = Int64List(_open.length);
+    final opens = _open.values.iterator;
+    final trackers = List<TrackerInfo>.generate(details.length, (index) {
+      opens.moveNext();
+      final open = opens.current;
       details[index] = open.detail;
-    }
-    return (
-      trackers: [for (final open in opens) open.tracker],
-      details: details,
-    );
+      return open.tracker;
+    });
+    return (trackers: trackers, details: details);
   }
 }

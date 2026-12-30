@@ -399,6 +399,7 @@ class ProxiesAction extends _$ProxiesAction {
   Future<void> updateProvider(
     ExternalProvider provider, {
     bool showLoading = false,
+    RemoteProviderBatch? batch,
   }) async {
     final session = _core.api.readySession;
     final operation = showLoading
@@ -410,7 +411,10 @@ class ProxiesAction extends _$ProxiesAction {
       final clashProvidersAction = ref.read(
         clashProvidersActionProvider.notifier,
       );
-      final ruleSet = await clashProvidersAction.remoteProviderOf(provider);
+      final ruleSet = await clashProvidersAction.remoteProviderOf(
+        provider,
+        batch: batch,
+      );
       if (ruleSet != null) {
         await clashProvidersAction.syncRemote(ruleSet);
       }

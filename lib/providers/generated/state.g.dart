@@ -822,7 +822,7 @@ final class SharedStateProvider
   }
 }
 
-String _$sharedStateHash() => r'39f9ba92a778ed55eebb74f3fccf5215bdfa2564';
+String _$sharedStateHash() => r'd4010167a9e1170569c413cebe2483497e14a624';
 
 @ProviderFor(vpnRouteAddress)
 final vpnRouteAddressProvider = VpnRouteAddressProvider._();
@@ -2895,7 +2895,7 @@ final class DelayProvider extends $FunctionalProvider<int?, int?, int?>
   }
 }
 
-String _$delayHash() => r'3cbaa758ea602519d2958a4e413c705b062bce32';
+String _$delayHash() => r'adfb8034220a50190a8d69e0541e1e2fa4125796';
 
 final class DelayFamily extends $Family
     with

@@ -271,6 +271,12 @@ SharedState sharedState(Ref ref) {
       ),
     ),
   );
+  var options = ref.watch(vpnOptionsProvider).value;
+  if (options != null &&
+      !options.systemProxy &&
+      options.bypassDomain.isNotEmpty) {
+    options = options.copyWith(bypassDomain: const []);
+  }
   return SharedState(
     currentProfileName: currentProfileName,
     onlyStatisticsProxy: appSetting.onlyStatisticsProxy,
@@ -278,7 +284,7 @@ SharedState sharedState(Ref ref) {
     stopText: currentAppLocalizations.stop,
     stopTip: currentAppLocalizations.stopVpn,
     startTip: currentAppLocalizations.startVpn,
-    vpnOptions: ref.watch(vpnOptionsProvider).value,
+    vpnOptions: options,
     mitm: ref.watch(
       patchClashConfigProvider.select((config) => config.mitm.enable),
     ),

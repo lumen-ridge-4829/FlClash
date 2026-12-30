@@ -203,11 +203,10 @@ String realTestUrl(Ref ref, [String? testUrl]) {
 int? delay(Ref ref, {required String proxyName, String? testUrl}) {
   final currentTestUrl = ref.watch(realTestUrlProvider(testUrl));
   final proxyState = ref.watch(realSelectedProxyStateProvider(proxyName));
-  final effectiveTestUrl = proxyState.testUrl.takeFirstValid([currentTestUrl]);
-  final effectiveProxyName = proxyState.proxyName;
+  final key = resolveDelayKey(proxyState, fallbackUrl: currentTestUrl);
   return ref.watch(
     delayDataSourceProvider.select(
-      (state) => state[effectiveTestUrl]?[effectiveProxyName],
+      (state) => state[key.testUrl]?[key.proxyName],
     ),
   );
 }
