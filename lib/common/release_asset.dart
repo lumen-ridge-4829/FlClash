@@ -96,6 +96,32 @@ SelfUpdateAsset? selfUpdateAssetFor(Abi abi, {required bool replaceable}) {
   };
 }
 
+List<SelfUpdateAsset> releasePageAssetsFor(Abi abi) {
+  final installer = selfUpdateAssetFor(abi, replaceable: true);
+  if (installer != null) {
+    return [
+      if (installer.os == ReleaseOs.windows)
+        (
+          os: installer.os,
+          arch: installer.arch,
+          form: ReleaseForm.portable,
+          extension: 'zip',
+        ),
+      installer,
+    ];
+  }
+  final arch = switch (abi) {
+    Abi.linuxX64 => ReleaseArch.amd64,
+    Abi.linuxArm64 => ReleaseArch.arm64,
+    _ => null,
+  };
+  if (arch == null) return [];
+  return [
+    for (final extension in ['AppImage', 'deb', 'rpm'])
+      (os: ReleaseOs.linux, arch: arch, form: null, extension: extension),
+  ];
+}
+
 String updateAssetName(String tag, SelfUpdateAsset asset) {
   return releaseAssetName(
     version: releaseVersionOfTag(tag),

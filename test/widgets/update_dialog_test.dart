@@ -21,6 +21,7 @@ import 'package:prism_ui/common_button.dart';
 import '../helpers/app_paths.dart';
 import '../helpers/test_app.dart';
 import '../helpers/host_scaffold.dart';
+import '../helpers/update.dart';
 
 class _ReleaseAdapter implements HttpClientAdapter {
   _ReleaseAdapter({required this.sums, required this.asset});
@@ -105,15 +106,21 @@ class _FailingAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-/// Answers the release check with a release of this [body]; [tag] defaults to
-/// one newer than the running build.
 _FeedAdapter _serveRelease(
   String? body, {
   String? tag = 'v0.8.96',
   Future<void>? gate,
 }) {
   final previous = request.dio.httpClientAdapter;
-  final adapter = _FeedAdapter({'tag_name': ?tag, 'body': body}, gate: gate);
+  final adapter = _FeedAdapter({
+    'tag_name': ?tag,
+    'body': body,
+    if (tag != null)
+      'assets': [
+        {'name': updateAssetName(tag, androidArm64Apk)},
+        {'name': updateChecksumsName(tag)},
+      ],
+  }, gate: gate);
   request.dio.httpClientAdapter = adapter;
   addTearDown(() => request.dio.httpClientAdapter = previous);
   return adapter;
@@ -172,6 +179,8 @@ Future<void> tapCancel(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(() => useUpdateAsset(androidArm64Apk));
+
   setUpAll(() {
     globalState.packageInfo = PackageInfo(
       appName: 'FlClash',
@@ -247,9 +256,6 @@ void main() {
   testWidgets('on a remote, the automatic prompt opens on its confirm action', (
     tester,
   ) async {
-    final resolve = resolveSelfUpdateAsset;
-    resolveSelfUpdateAsset = () => null;
-    addTearDown(() => resolveSelfUpdateAsset = resolve);
     // English labels stack in the test font, which puts confirm first anyway.
     final container = await pumpApp(
       tester,
@@ -261,7 +267,7 @@ void main() {
     final shown = checkUpdate(container);
     await tester.pumpAndSettle();
 
-    expect(focusedButtonLabel(), currentAppLocalizations.goDownload);
+    expect(focusedButtonLabel(), currentAppLocalizations.update);
 
     await tapCancel(tester);
     await shown;
@@ -273,6 +279,17 @@ void main() {
 
     UpdateState stateOf(ProviderContainer container) =>
         container.read(appUpdateStateProvider);
+
+    testWidgets('a desktop skips an ARM64-only APK', (tester) async {
+      final container = await pumpApp(tester);
+      resolveSelfUpdateAsset = () => null;
+      _serveRelease(_bulletsOnly);
+      final check = checkUpdate(container);
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsNothing);
+      expect(stateOf(container), isA<UpdateIdle>());
+      await check;
+    });
 
     testWidgets('moves from checking to prompted and back to idle', (
       tester,
@@ -413,7 +430,6 @@ void main() {
     final package = utf8.encode('package');
     final digest = sha256.convert(package).toString();
     late Directory home;
-    late SelfUpdateAsset? Function() resolveAsset;
     late HttpClientAdapter adapter;
     late Future<bool> Function(Uri) launch;
     late List<Uri> launched;
@@ -421,7 +437,6 @@ void main() {
     setUp(() async {
       home = await Directory.systemTemp.createTemp('self_update');
       await useAppPaths(home);
-      resolveAsset = resolveSelfUpdateAsset;
       adapter = request.releaseDio.httpClientAdapter;
       launch = launchReleasePage;
       launched = [];
@@ -429,16 +444,9 @@ void main() {
         launched.add(uri);
         return true;
       };
-      resolveSelfUpdateAsset = () => (
-        os: ReleaseOs.android,
-        arch: ReleaseArch.arm64,
-        form: null,
-        extension: 'apk',
-      );
     });
 
     tearDown(() async {
-      resolveSelfUpdateAsset = resolveAsset;
       request.releaseDio.httpClientAdapter = adapter;
       launchReleasePage = launch;
       await home.delete(recursive: true);
@@ -930,14 +938,6 @@ void main() {
     tester,
   ) async {
     final container = await pumpApp(tester);
-    final resolve = resolveSelfUpdateAsset;
-    resolveSelfUpdateAsset = () => (
-      os: ReleaseOs.android,
-      arch: ReleaseArch.arm64,
-      form: null,
-      extension: 'apk',
-    );
-    addTearDown(() => resolveSelfUpdateAsset = resolve);
     _serveRelease(_bulletsOnly, tag: null);
 
     final test = container.read(updateActionProvider.notifier).testDownload();

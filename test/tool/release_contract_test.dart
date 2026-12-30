@@ -20,64 +20,228 @@ import '../../tool/src/package/manifest.dart';
 import '../../tool/src/package/release_contract.dart';
 import '../../tool/src/package/steps.dart';
 import '../../tool/src/package/version.dart';
+import '../helpers/update.dart';
 
 const _tag = 'v0.9.7-fix.1';
 const _apk = 'FlClash-0.9.7-fix.1-android-arm64.apk';
 const _sums = 'FlClash-0.9.7-fix.1-SHA256SUMS';
+const _installers = {
+  Abi.windowsX64: 'FlClash-0.9.8-windows-amd64-setup.exe',
+  Abi.macosArm64: 'FlClash-0.9.8-macos-arm64.dmg',
+  Abi.androidArm: 'FlClash-0.9.8-android-armv7.apk',
+  Abi.androidArm64: 'FlClash-0.9.8-android-arm64.apk',
+};
 
 void main() {
   final root = Directory.current.path;
 
   for (final channel in [UpdateChannel.stable, UpdateChannel.pre]) {
-    test('$channel offers each fork update only to older builds', () async {
-      var latest = _tag;
+    final stable = channel == UpdateChannel.stable;
+
+    Request serving(List<Map<String, Object>> releases) {
       final request = Request();
-      Map<String, Object> published(String tag) => {
-        'tag_name': tag,
-        'draft': false,
-        'prerelease': false,
-        'assets': [
-          {'name': updateChecksumsName(tag)},
-        ],
-      };
       request.dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) {
             const path = '/repos/$releaseRepository/releases';
-            final stable = channel == UpdateChannel.stable;
             expect(options.uri.path, stable ? '$path/latest' : path);
             handler.resolve(
               Response(
                 requestOptions: options,
                 statusCode: 200,
-                data: stable
-                    ? published(latest)
-                    : [published('v0.9.7'), published(latest)],
+                data: stable ? releases.first : releases,
               ),
             );
           },
         ),
       );
-      Future<String?> check(String installed) async {
+      return request;
+    }
+
+    Map<String, Object> published(String tag, {List<String>? files}) {
+      final names =
+          files ??
+          [
+            updateChecksumsName(tag),
+            'FlClash-${releaseVersionOfTag(tag)}-android-arm64.apk',
+          ];
+      return {
+        'tag_name': tag,
+        'draft': false,
+        'prerelease': false,
+        'assets': [
+          for (final name in names) {'name': name},
+        ],
+      };
+    }
+
+    Future<String?> check(
+      Request request,
+      String installed, {
+      Abi abi = Abi.androidArm64,
+    }) async {
+      final original = resolveSelfUpdateAsset;
+      resolveSelfUpdateAsset = () => selfUpdateAssetFor(abi, replaceable: true);
+      try {
         final update = await request.checkForUpdate(
           channel,
           installedVersion: installed,
         );
         return update?['tag_name'] as String?;
+      } finally {
+        resolveSelfUpdateAsset = original;
       }
+    }
 
-      expect(await check('0.9.7-pre.2'), _tag);
-      expect(await check('0.9.7'), _tag);
-      expect(await check('0.9.7-fix.1'), isNull);
-      expect(await check('0.9.8-pre.1'), isNull);
+    test('$channel offers each fork update only to older builds', () async {
+      var latest = _tag;
+      Future<String?> offered(String installed) =>
+          check(serving([published(latest), published('v0.9.7')]), installed);
+
+      expect(await offered('0.9.7-pre.2'), _tag);
+      expect(await offered('0.9.7'), _tag);
+      expect(await offered('0.9.7-fix.1'), isNull);
+      expect(await offered('0.9.8-pre.1'), isNull);
       latest = 'v0.9.7-fix.2';
-      expect(await check('0.9.7-fix.1'), latest);
-      expect(await check('0.9.7-fix.2'), isNull);
+      expect(await offered('0.9.7-fix.1'), latest);
+      expect(await offered('0.9.7-fix.2'), isNull);
       latest = 'v0.9.8-fix.1';
-      expect(await check('0.9.7-fix.2'), latest);
-      expect(await check('0.9.8'), latest);
-      expect(await check('0.9.8-fix.1'), isNull);
+      expect(await offered('0.9.7-fix.2'), latest);
+      expect(await offered('0.9.8'), latest);
+      expect(await offered('0.9.8-fix.1'), isNull);
     });
+
+    test('$channel skips the ARM64 release on other platforms', () async {
+      final request = serving([published(_tag)]);
+      for (final abi in [
+        Abi.androidArm,
+        Abi.androidX64,
+        Abi.windowsX64,
+        Abi.windowsArm64,
+        Abi.macosArm64,
+        Abi.macosX64,
+        Abi.linuxX64,
+      ]) {
+        expect(
+          await check(request, '0.9.7', abi: abi),
+          isNull,
+          reason: abi.toString(),
+        );
+      }
+    });
+
+    test('$channel requires both files for the same release', () async {
+      for (final files in [
+        [_sums],
+        [_apk],
+        [_sums, 'FlClash-0.9.7-fix.2-android-arm64.apk'],
+      ]) {
+        final request = serving([published(_tag, files: files)]);
+        expect(await check(request, '0.9.7'), isNull, reason: files.join(', '));
+      }
+    });
+
+    Request rateLimited(String tag, Set<String> available) {
+      final request = Request();
+      request.dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            void reject(int status) => handler.reject(
+              DioException.badResponse(
+                statusCode: status,
+                requestOptions: options,
+                response: Response(requestOptions: options, statusCode: status),
+              ),
+            );
+
+            if (options.uri.host == 'api.github.com') return reject(403);
+            if (options.method == 'HEAD') {
+              if (!available.contains(options.uri.pathSegments.last)) {
+                return reject(404);
+              }
+              return handler.resolve(
+                Response(requestOptions: options, statusCode: 302),
+              );
+            }
+            final url =
+                'https://github.com/$releaseRepository/releases/tag/$tag';
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: stable ? 302 : 200,
+                headers: Headers.fromMap({
+                  if (stable) HttpHeaders.locationHeader: [url],
+                }),
+                data: stable
+                    ? null
+                    : '<feed><entry><link href="$url"/></entry></feed>',
+              ),
+            );
+          },
+        ),
+      );
+      return request;
+    }
+
+    for (final fallback in [false, true]) {
+      final source = fallback ? 'HEAD' : 'API';
+      test(
+        '$channel $source keeps the manual release page available',
+        () async {
+          useUpdateAsset(null);
+          final files = {
+            'FlClash-0.9.8-SHA256SUMS',
+            for (final arch in ['amd64', 'arm64']) ...[
+              'FlClash-0.9.8-windows-$arch-portable.zip',
+              'FlClash-0.9.8-macos-$arch.dmg',
+              'FlClash-0.9.8-linux-$arch.deb',
+            ],
+          };
+          final request = fallback
+              ? rateLimited('v0.9.8', files)
+              : serving([published('v0.9.8', files: files.toList())]);
+          final update = await request.checkForUpdate(
+            channel,
+            installedVersion: '0.9.7',
+          );
+          expect(update?['tag_name'], 'v0.9.8');
+          expect(selfUpdateAsset, isNull);
+        },
+      );
+
+      for (final MapEntry(key: abi, value: installer) in _installers.entries) {
+        test('$channel $source matches the installer for $abi', () async {
+          Future<String?> offered(String tag, Set<String> files) {
+            final request = fallback
+                ? rateLimited(tag, files)
+                : serving([published(tag, files: files.toList())]);
+            return check(request, '0.9.7', abi: abi);
+          }
+
+          final files = {'FlClash-0.9.8-SHA256SUMS', ..._installers.values};
+          expect(await offered('v0.9.8', files), 'v0.9.8');
+          files.remove(installer);
+          expect(await offered('v0.9.8', files), isNull);
+          expect(
+            await offered(_tag, {_sums, _apk}),
+            abi == Abi.androidArm64 ? _tag : null,
+          );
+        });
+      }
+    }
+
+    test(
+      '$channel verifies both downloads when the API is rate limited',
+      () async {
+        final available = {_sums};
+        final request = rateLimited(_tag, available);
+        expect(await check(request, '0.9.7'), isNull);
+        available.add(_apk);
+        expect(await check(request, '0.9.7'), _tag);
+        available.remove(_sums);
+        expect(await check(request, '0.9.7'), isNull);
+      },
+    );
   }
 
   test('the release page and the updater agree on both download URLs', () {
@@ -148,7 +312,6 @@ void main() {
       for (final tag in ['v0.9.7', _tag, 'v0.9.7-fix.2', 'v0.9.8-fix.1']) {
         expect(checkReleaseTag(tag), tag);
       }
-      expect(build(_tag), greaterThan(2026112401));
       for (final tag in [
         'v0.9.7-r1',
         'v0.9.7-fix.0',

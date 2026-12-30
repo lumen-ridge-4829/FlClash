@@ -13,6 +13,8 @@ import 'package:fl_clash/common/request.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../helpers/update.dart';
+
 class _StalledHttpClient extends Fake implements HttpClient {
   @override
   Duration? connectionTimeout;
@@ -159,9 +161,8 @@ void main() {
   });
 
   group('latestRelease', () {
-    Request requestAnswering(Map<String, ResponseBody Function()> byHost) {
-      return Request()..dio.httpClientAdapter = _HostAdapter(byHost);
-    }
+    Request requestAnswering(Map<String, ResponseBody Function()> byHost) =>
+        Request()..dio.httpClientAdapter = _HostAdapter(byHost);
 
     test('reads the release from the API', () async {
       final request = requestAnswering({
@@ -228,52 +229,48 @@ void main() {
     });
   });
 
-  group('newestRelease', () {
-    ResponseBody json(Object body, [int status = 200]) {
-      return ResponseBody.fromString(
-        jsonEncode(body),
-        status,
-        headers: {
-          Headers.contentTypeHeader: [Headers.jsonContentType],
-        },
-      );
-    }
+  group('newestRelease for the installed Windows x64 build', () {
+    setUp(() => useUpdateAsset(windowsX64Setup));
 
-    Request requestAnswering(Map<String, ResponseBody Function()> byUrl) {
-      return Request()..dio.httpClientAdapter = _UrlAdapter(byUrl);
-    }
+    ResponseBody json(Object body, [int status = 200]) =>
+        ResponseBody.fromString(
+          jsonEncode(body),
+          status,
+          headers: {
+            Headers.contentTypeHeader: [Headers.jsonContentType],
+          },
+        );
+
+    Request requestAnswering(Map<String, ResponseBody Function()> byUrl) =>
+        Request()..dio.httpClientAdapter = _UrlAdapter(byUrl);
 
     Map<String, Object> listed(
       String tag, {
       bool draft = false,
       String? body,
       bool uploaded = true,
-    }) {
-      return {
-        'tag_name': tag,
-        'draft': draft,
-        'body': ?body,
-        'assets': [
-          if (uploaded) {'name': updateChecksumsName(tag)},
-          {'name': 'FlClash-${releaseVersionOfTag(tag)}-android-arm64.apk'},
-        ],
-      };
-    }
+      SelfUpdateAsset? installer,
+    }) => {
+      'tag_name': tag,
+      'draft': draft,
+      'body': ?body,
+      'assets': [
+        if (uploaded) {'name': updateChecksumsName(tag)},
+        {'name': updateAssetName(tag, installer ?? windowsX64Setup)},
+      ],
+    };
 
     const api = 'api.github.com/repos/$releaseRepository/releases';
     const feed = 'github.com/$releaseRepository/releases.atom';
 
     test('stable reads only the latest release', () async {
+      final latest = listed('v1.2.0');
       final request = requestAnswering({
-        '$api/latest': () => json({'tag_name': 'v1.2.0'}),
-        api: () => json([
-          {'tag_name': 'v1.3.0-pre.1'},
-        ]),
+        '$api/latest': () => json(latest),
+        api: () => json([listed('v1.3.0-pre.1')]),
       });
 
-      expect(await request.newestRelease(UpdateChannel.stable), {
-        'tag_name': 'v1.2.0',
-      });
+      expect(await request.newestRelease(UpdateChannel.stable), latest);
     });
 
     test('pre takes the newest published release from the list', () async {
@@ -337,9 +334,10 @@ void main() {
       },
     );
 
-    test('pre skips a release still uploading its files', () async {
+    test('pre skips releases missing either required file', () async {
       final request = requestAnswering({
         api: () => json([
+          listed('v1.3.0-pre.4', installer: androidArm64Apk),
           listed('v1.3.0-pre.3', uploaded: false),
           listed('v1.3.0-pre.2'),
         ]),
@@ -351,19 +349,21 @@ void main() {
       );
     });
 
-    String published(String tag) {
-      final uri = releaseAssetUri(tag, updateChecksumsName(tag));
-      return '${uri.host}${uri.path}';
+    Map<String, ResponseBody Function()> published(String tag) {
+      ResponseBody redirect() => ResponseBody.fromString('', 302);
+      final files = [
+        releaseAssetUri(tag, updateChecksumsName(tag)),
+        releaseAssetUri(tag, updateAssetName(tag, windowsX64Setup)),
+      ];
+      return {for (final uri in files) '${uri.host}${uri.path}': redirect};
     }
-
-    ResponseBody redirect() => ResponseBody.fromString('', 302);
 
     test('pre falls back to the feed when the API is rate limited', () async {
       final request = requestAnswering({
         api: () => json({'message': 'rate limited'}, 403),
         feed: () => ResponseBody.fromString(_feed, 200),
-        published('v0.9.4-pre.2+2'): redirect,
-        published('v0.9.4-pre.1'): redirect,
+        ...published('v0.9.4-pre.2+2'),
+        ...published('v0.9.4-pre.1'),
       });
 
       expect(await request.newestRelease(UpdateChannel.pre), {
@@ -375,7 +375,7 @@ void main() {
       final request = requestAnswering({
         api: () => json({'message': 'rate limited'}, 403),
         feed: () => ResponseBody.fromString(_feed, 200),
-        published('v0.9.4-pre.1'): redirect,
+        ...published('v0.9.4-pre.1'),
       });
 
       expect(await request.newestRelease(UpdateChannel.pre), {
@@ -423,7 +423,7 @@ void main() {
             feedOf([...unnamed, 'v1.2.0-pre.2']),
             200,
           ),
-          published('v1.2.0-pre.2'): redirect,
+          ...published('v1.2.0-pre.2'),
         });
 
         expect(await request.newestRelease(UpdateChannel.pre), {
@@ -441,7 +441,7 @@ void main() {
             feedOf([for (var n = 5; n > 0; n--) 'v1.2.0-pre.$n']),
             200,
           ),
-          published('v1.2.0-pre.1'): redirect,
+          ...published('v1.2.0-pre.1'),
         });
 
         expect(await request.newestRelease(UpdateChannel.pre), {

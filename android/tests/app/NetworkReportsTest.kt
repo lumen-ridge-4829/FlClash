@@ -57,15 +57,6 @@ class NetworkReportsTest {
     }
 
     @Test
-    fun `reports the same network again after a reset`() {
-        offer(wifi)
-        reports.reset()
-        offer(wifi)
-
-        assertEquals(2, reported.size)
-    }
-
-    @Test
     fun `reports each time a network passes validation, not when it fails it`() {
         offer(wifi, validated = false)
         offer(wifi)

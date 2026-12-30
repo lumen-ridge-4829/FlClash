@@ -125,7 +125,7 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             result.error(ERROR_UNAVAILABLE, "Context not available", null)
             return
         }
-        refreshWifiNetworkCallback()
+        WifiSsidMonitor.refreshCallback()
         forgetGrantedDenials(ctx)
         result.success(
             if (missingPermission(ctx) == null) PERMISSION_GRANTED else PERMISSION_DENIED,
@@ -142,7 +142,7 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             return
         }
         if (missingPermission(ctx) == null) {
-            refreshWifiNetworkCallback()
+            WifiSsidMonitor.refreshCallback()
             forgetGrantedDenials(ctx)
             result.success(PERMISSION_GRANTED)
             return
@@ -199,7 +199,7 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private fun settleRequest(activity: Activity): Int {
         val rationaleBefore = rationaleBeforeRequest
         rationaleBeforeRequest = emptyMap()
-        refreshWifiNetworkCallback()
+        WifiSsidMonitor.refreshCallback()
         forgetGrantedDenials(activity)
         val missing = missingPermission(activity) ?: return PERMISSION_GRANTED
         return resolveDenial(activity, missing, rationaleBefore[missing] == true)
@@ -272,10 +272,6 @@ class WifiSsidPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 }
             }
         }
-    }
-
-    private fun refreshWifiNetworkCallback() {
-        WifiSsidMonitor.refreshCallback()
     }
 
     private fun completePendingSsidResults(
