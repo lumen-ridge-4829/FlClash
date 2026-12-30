@@ -116,17 +116,153 @@ class RulesDao extends DatabaseAccessor<Database> with _$RulesDaoMixin {
     });
   }
 
-  void setProfileRulesWithBatch(int profileId, Batch b, Iterable<Rule> rules) {
-    final keys = indexing.generateNKeys(rules.length);
-    this.rules.setAll(
+  List<Rule> previewProfileRules(
+    int profileId,
+    List<Rule> current,
+    List<Rule> target,
+  ) {
+    final byId = {for (final row in current) row.id: row};
+    return _ruleChanges(profileId, byId, target)?.ordered ??
+        _rekey(profileId, target);
+  }
+
+  Future<List<Rule>> saveProfileRules(int profileId, List<Rule> target) {
+    return transaction(() async {
+      final current = await queryProfileRules(profileId).get();
+      final byId = {for (final row in current) row.id: row};
+      final added = [
+        for (final row in target)
+          if (!byId.containsKey(row.id)) row.id,
+      ];
+      // An upsert must never take a global rule or another profile's id.
+      for (final ids in added.chunks(_maxBoundValues)) {
+        final taken = selectOnly(rules)
+          ..addColumns([rules.id])
+          ..where(rules.id.isIn(ids))
+          ..limit(1);
+        if (await taken.getSingleOrNull() != null) {
+          throw StateError('Rule id already belongs to another owner');
+        }
+      }
+      final changes = _ruleChanges(profileId, byId, target);
+      if (changes == null) {
+        late List<Rule> ordered;
+        await batch(
+          (b) => ordered = setProfileRulesWithBatch(profileId, b, target),
+        );
+        return ordered;
+      }
+      if (changes.removed.isEmpty && changes.changed.isEmpty) {
+        return current;
+      }
+      await batch((b) {
+        rules.deleteInChunks(
+          b,
+          changes.removed,
+          (t, ids) => t.profileId.equals(profileId) & t.id.isIn(ids),
+        );
+        b.insertAllOnConflictUpdate(
+          rules,
+          changes.changed.map((row) => row.toCompanion()),
+        );
+      });
+      return changes.ordered;
+    });
+  }
+
+  ({List<Rule> ordered, List<Rule> changed, Iterable<int> removed})?
+  _ruleChanges(int profileId, Map<int, Rule> previous, List<Rule> target) {
+    final ordered = <Rule>[];
+    final changed = <Rule>[];
+    final count = previous.length;
+    if (target.length * 2 < count || count * 2 < target.length) {
+      return null;
+    }
+    String? left;
+    for (var i = 0; i <= target.length; i++) {
+      final anchor = i == target.length ? null : previous.remove(target[i].id);
+      if (anchor == null && i < target.length) {
+        continue;
+      }
+      final right = anchor?.order;
+      if (anchor != null &&
+          (right == null || (left != null && left.compareTo(right) >= 0))) {
+        return null;
+      }
+      if (ordered.length < i) {
+        final gap = i - ordered.length;
+        if ((changed.length + gap) * 2 > target.length) {
+          return null;
+        }
+        final keys = _gapKeys(left, right, gap);
+        if (keys == null) {
+          return null;
+        }
+        for (final key in keys) {
+          final row = target[ordered.length].copyWith(
+            profileId: profileId,
+            order: key,
+          );
+          ordered.add(row);
+          changed.add(row);
+        }
+      }
+      if (anchor != null) {
+        final row = target[i] == anchor
+            ? anchor
+            : target[i].copyWith(profileId: profileId, order: right);
+        ordered.add(row);
+        if (row != anchor) {
+          changed.add(row);
+        }
+        left = right;
+      }
+    }
+    if (previous.length * 2 > count || changed.length * 2 > target.length) {
+      return null;
+    }
+    return (ordered: ordered, changed: changed, removed: previous.keys);
+  }
+
+  List<String?>? _gapKeys(String? left, String? right, int count) {
+    try {
+      final keys = indexing.generateNKeysBetween(left, right, count);
+      for (final key in keys) {
+        if (key == null ||
+            key == Indexing.smallestInteger ||
+            (left != null && left.compareTo(key) >= 0) ||
+            (right != null && key.compareTo(right) >= 0)) {
+          return null;
+        }
+        left = key;
+      }
+      return keys;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<Rule> _rekey(int profileId, Iterable<Rule> items) {
+    final keys = indexing.generateNKeys(items.length);
+    return [
+      for (final (i, row) in items.indexed)
+        row.copyWith(profileId: profileId, order: keys[i]),
+    ];
+  }
+
+  List<Rule> setProfileRulesWithBatch(
+    int profileId,
+    Batch b,
+    Iterable<Rule> items,
+  ) {
+    final ordered = _rekey(profileId, items);
+    rules.setAll(
       b,
-      rules.mapIndexed(
-        (index, item) =>
-            item.copyWith(order: keys[index]).toCompanion(profileId),
-      ),
+      ordered.map((row) => row.toCompanion()),
       deleteFilter: (t) => t.profileId.equals(profileId),
       preDelete: true,
     );
+    return ordered;
   }
 
   Future<int> putDisabled(int profileId, int ruleId) {
