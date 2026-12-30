@@ -28,9 +28,7 @@ internal class PackageResolver(
 
     fun invalidate() = packageScan.invalidate()
 
-    suspend fun getChinaPackageNames(): List<String> = getInstalledPackages()
-        .map { it.packageName }
-        .filter(::isChinaPackage)
+    suspend fun getChinaPackageNames(): List<String> = packageScan.getChinaPackageNames(::isChinaPackage)
 
     private fun loadPackages(): List<InstalledPackage> {
         val flags = PackageManager.GET_PERMISSIONS
@@ -61,7 +59,7 @@ internal class PackageResolver(
             }.toList()
     }
 
-    private fun isChinaPackage(packageName: String): Boolean {
+    private fun isChinaPackage(packageName: String): Boolean? {
         if (ChinaPackageMatcher.isSkipped(packageName)) {
             return false
         }
@@ -73,7 +71,7 @@ internal class PackageResolver(
             val packageInfo = getPackageInfo(packageName)
             packageInfo.componentNames().any(ChinaPackageMatcher::matchesKnownPrefix) ||
                 packageInfo.applicationInfo?.publicSourceDir?.let(::scanArchive) == true
-        }.getOrDefault(false)
+        }.getOrNull()
     }
 
     private fun getPackageInfo(packageName: String) = if (
