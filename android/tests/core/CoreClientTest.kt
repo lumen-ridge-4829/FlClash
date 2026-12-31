@@ -478,25 +478,73 @@ class CoreClientTest {
     @Test
     fun `a watch whose answer lands as its time runs out hands no event to the consumer it reported lost`() {
         val core = FakeCore { _, _ -> null }
-        // The timeout logs its failure before the watch cleans up, while the open is still pending to its answer.
         val ending = CountDownLatch(1)
         val answered = CountDownLatch(1)
         val client =
             CoreClient(core, asyncTimeoutMillis = 50, log = {
                 ending.countDown()
-                answered.await()
+                answered.await(5, TimeUnit.SECONDS)
             })
         val lost = CountDownLatch(1)
         val seen = CopyOnWriteArrayList<Int>()
-        client.watch("traffic.watch", emptyMap(), { lost.countDown() }) { seen.add(1) }
-        assertTrue(ending.await(5, TimeUnit.SECONDS))
-
-        core.push("""{"jsonrpc":"2.0","id":${core.idOf("traffic.watch")},$OPENED}""")
-        answered.countDown()
+        client.watch("traffic.watch", emptyMap(), { lost.countDown() }, { seen.add(0) }) { seen.add(1) }
+        try {
+            assertTrue(ending.await(5, TimeUnit.SECONDS))
+            core.push("""{"jsonrpc":"2.0","id":${core.idOf("traffic.watch")},$OPENED}""")
+        } finally {
+            answered.countDown()
+        }
         assertTrue(lost.await(5, TimeUnit.SECONDS))
         core.push("""{"jsonrpc":"2.0","method":"${'$'}/event","params":{"sub":7,"seq":1,"data":[{}]}}""")
 
         assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `an answer that starts its snapshot before timeout keeps the watch past its deadline`() {
+        val core = FakeCore { _, _ -> null }
+        val client = CoreClient(core, asyncTimeoutMillis = 50)
+        val seen = CopyOnWriteArrayList<String>()
+        val watch =
+            client.watch("traffic.watch", emptyMap(), { seen.add("lost") }, {
+                val later = client.callAsync("later")
+                val error = assertThrows(ExecutionException::class.java) { later.get(5, TimeUnit.SECONDS) }
+                assertEquals("timeout", (error.cause as CoreCallException).kind)
+                seen.add("snapshot")
+            }) { seen.add("event") }
+        core.push("""{"jsonrpc":"2.0","id":${core.idOf("traffic.watch")},$OPENED}""")
+        core.push("""{"jsonrpc":"2.0","method":"${'$'}/event","params":{"sub":7,"seq":1,"data":[{}]}}""")
+        assertEquals(listOf("snapshot", "event"), seen)
+        assertFalse(core.cancelled().contains(core.idOf("traffic.watch")))
+        watch.close()
+    }
+
+    @Test
+    fun `closing a watch during its snapshot prevents late registration`() {
+        val core = FakeCore { _, _ -> null }
+        val client = CoreClient(core)
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val seen = CopyOnWriteArrayList<String>()
+        val watch =
+            client.watch("traffic.watch", emptyMap(), { seen.add("lost") }, {
+                entered.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+            }) { seen.add("event") }
+        val reply = CompletableFuture.runAsync {
+            core.push("""{"jsonrpc":"2.0","id":${core.idOf("traffic.watch")},$OPENED}""")
+        }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            watch.close()
+        } finally {
+            resume.countDown()
+        }
+        reply.get(5, TimeUnit.SECONDS)
+        core.push("""{"jsonrpc":"2.0","method":"${'$'}/event","params":{"sub":7,"seq":1,"data":[{}]}}""")
+        client.close()
+        assertTrue(seen.isEmpty())
+        assertEquals(listOf(core.idOf("traffic.watch")), core.cancelled())
     }
 
     @Test

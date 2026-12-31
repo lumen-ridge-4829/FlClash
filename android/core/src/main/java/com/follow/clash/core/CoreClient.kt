@@ -170,6 +170,7 @@ class CoreClient(
         val timeout =
             timeouts.schedule(
                 {
+                    if (call.session?.pending?.remove(call.id) == null) return@schedule
                     val error = CoreCallException("timeout", "$method did not answer in $millis ms")
                     if (call.result.completeExceptionally(error)) cancel(call)
                 },
@@ -209,8 +210,9 @@ class CoreClient(
         val call =
             begin(method, params + ("credit" to INITIAL_CREDIT), onLost = lose) { live, callId, opened ->
                 val id = opened.get("sub").asLong
-                if (closed.get()) return@begin
+                if (closed.get() || live.ended.get()) return@begin
                 opened.get("snapshot")?.takeUnless { it.isJsonNull }?.let(onSnapshot)
+                if (closed.get() || live.ended.get()) return@begin
                 live.watches[id] =
                     Watch(callId) { batch ->
                         val elements = if (batch is JsonArray) batch.toList() else listOf(batch)
@@ -218,17 +220,17 @@ class CoreClient(
                         notify(live, "\$/credit", mapOf("sub" to id, "n" to 1))
                     }
                 sub.set(id)
-                if (closed.get()) live.watches.remove(id)
+                if (closed.get() || live.ended.get()) live.watches.remove(id)
             }
         call.result.whenComplete { _, error ->
-            reportFailure(method, error)
             if (error != null) {
-                // Closed first: an answer registering the watch now either sees it or has set sub before it is read.
-                lose()
+                val notifyLost = !closed.getAndSet(true)
                 call.session?.let {
                     it.endings.remove(call.id)
                     it.watches.remove(sub.get())
                 }
+                reportFailure(method, error)
+                if (notifyLost) onLost()
             }
         }
         expire(call, method, asyncTimeoutMillis)
@@ -403,14 +405,15 @@ class CoreClient(
         id: Long,
         message: JsonObject,
     ) {
-        val entry = live.pending[id] ?: return
-        val error = message.getAsJsonObject("error")
-        if (error != null) {
-            entry.result.completeExceptionally(failure(error))
-            return
-        }
-        val result = message.get("result")
+        // Claim the reply before running a snapshot callback that may outlast the deadline.
+        val entry = live.pending.remove(id) ?: return
         try {
+            val error = message.getAsJsonObject("error")
+            if (error != null) {
+                entry.result.completeExceptionally(failure(error))
+                return
+            }
+            val result = message.get("result")
             if (result != null && result.isJsonObject) entry.onResult?.invoke(live, id, result.asJsonObject)
             entry.result.complete(result)
         } catch (error: Exception) {
