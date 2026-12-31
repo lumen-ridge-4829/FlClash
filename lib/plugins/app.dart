@@ -14,6 +14,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:native/native.dart' show NetworkState;
 
+const _maxPackageCacheCodeUnits = 256 * 1024;
 const _platformProbeTimeout = Duration(seconds: 2);
 
 // The status codes of Android's PackageInstaller and DownloadManager.
@@ -28,7 +29,7 @@ bool packageInstallFailed(int status) =>
 
 bool packageInstallAborted(int? status) => status == _packageInstallAborted;
 
-class App extends AppIconSource {
+class App extends AppIconSource with WidgetsBindingObserver {
   static App? _instance;
   late MethodChannel methodChannel;
   Function()? onExit;
@@ -42,6 +43,7 @@ class App extends AppIconSource {
   Stream<NetworkState> get networkChanges => _networkChanges.stream;
 
   App._internal() {
+    WidgetsBinding.instance.addObserver(this);
     methodChannel = const MethodChannel('$packageName/app');
     methodChannel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -50,6 +52,7 @@ class App extends AppIconSource {
             await onExit!();
           }
         case 'packagesChanged':
+          _clearPackages();
           onPackagesChanged?.call();
         case 'floatingImeChanged':
           floatingKeyboard.value = call.arguments as bool;
@@ -100,14 +103,37 @@ class App extends AppIconSource {
     return methodChannel.invokeMethod<bool>('moveTaskToBack');
   }
 
+  ({String raw, List<Package> packages})? _packageCache;
+  int _packageRequest = 0;
+
+  void _clearPackages() {
+    _packageRequest++;
+    _packageCache = null;
+  }
+
+  @override
+  void didHaveMemoryPressure() => _clearPackages();
+
   Future<List<Package>> getPackages() async {
+    final request = ++_packageRequest;
     final packagesString = await methodChannel.invokeMethod<String>(
       'getPackages',
     );
     if (packagesString == null || packagesString.isEmpty) {
       return const [];
     }
-    return Isolate.run(() => _parsePackages(packagesString));
+    final cached = _packageCache;
+    if (cached != null && cached.raw == packagesString) {
+      return cached.packages;
+    }
+    final packages = await Isolate.run(() => _parsePackages(packagesString));
+    if (request == _packageRequest) {
+      final keep =
+          packages.isNotEmpty &&
+          packagesString.length <= _maxPackageCacheCodeUnits;
+      _packageCache = keep ? (raw: packagesString, packages: packages) : null;
+    }
+    return packages;
   }
 
   Future<bool> isInstalledAppsPermissionGranted() async {
@@ -343,7 +369,9 @@ class App extends AppIconSource {
 
 List<Package> _parsePackages(String raw) {
   final decoded = json.decode(raw) as List<dynamic>;
-  return {for (final item in decoded) Package.fromJson(item)}.toList();
+  return List.unmodifiable({
+    for (final item in decoded) Package.fromJson(item),
+  });
 }
 
 List<String> _parsePackageNames(String raw) {
