@@ -548,6 +548,49 @@ class CoreClientTest {
     }
 
     @Test
+    fun `closing while the timeout reports failure withdraws the watch once`() {
+        val core = FakeCore { _, _ -> null }
+        val reporting = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val client =
+            CoreClient(core, asyncTimeoutMillis = 50, log = {
+                reporting.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+            })
+        val seen = CopyOnWriteArrayList<String>()
+        val watch =
+            client.watch("traffic.watch", emptyMap(), { seen.add("lost") }, { seen.add("snapshot") }) {
+                seen.add("event")
+            }
+        try {
+            assertTrue(reporting.await(5, TimeUnit.SECONDS))
+            watch.close()
+        } finally {
+            resume.countDown()
+        }
+        val later = client.callAsync("later")
+        assertThrows(ExecutionException::class.java) { later.get(5, TimeUnit.SECONDS) }
+        val id = core.idOf("traffic.watch")
+        core.push("""{"jsonrpc":"2.0","id":$id,$OPENED}""")
+        core.push("""{"jsonrpc":"2.0","method":"${'$'}/event","params":{"sub":7,"seq":1,"data":[{}]}}""")
+        watch.close()
+        client.close()
+        assertEquals(listOf(id), core.cancelled().filter { it == id })
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `a snapshot that times out withdraws its call once`() {
+        val core = FakeCore { _, _ -> null }
+        val client = CoreClient(core)
+        val error = assertThrows(CoreCallException::class.java) {
+            client.snapshot("traffic.watch", emptyMap(), timeoutMillis = 50)
+        }
+        assertEquals("timeout", error.kind)
+        assertEquals(listOf(core.idOf("traffic.watch")), core.cancelled())
+    }
+
+    @Test
     fun `a watch closed while it opens is neither lost nor withdrawn again when its time is up`() {
         val core = FakeCore { _, _ -> null }
         val client = CoreClient(core, asyncTimeoutMillis = 50)

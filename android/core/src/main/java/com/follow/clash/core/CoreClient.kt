@@ -50,7 +50,9 @@ private class Call(
     val id: Long,
     val session: Session?,
     val result: CompletableFuture<JsonElement?>,
-)
+) {
+    val cancelSent = AtomicBoolean()
+}
 
 private class Watch(
     val callId: Long,
@@ -181,7 +183,8 @@ class CoreClient(
     }
 
     private fun cancel(call: Call) {
-        call.session?.let { notify(it, "\$/cancel", mapOf("id" to call.id)) }
+        val live = call.session ?: return
+        if (call.cancelSent.compareAndSet(false, true)) notify(live, "\$/cancel", mapOf("id" to call.id))
     }
 
     /** Only a frame the session never took is safe to retry. A lost answer can follow a completed call. */
@@ -224,13 +227,15 @@ class CoreClient(
             }
         call.result.whenComplete { _, error ->
             if (error != null) {
-                val notifyLost = !closed.getAndSet(true)
                 call.session?.let {
                     it.endings.remove(call.id)
                     it.watches.remove(sub.get())
                 }
-                reportFailure(method, error)
-                if (notifyLost) onLost()
+                try {
+                    reportFailure(method, error)
+                } finally {
+                    lose()
+                }
             }
         }
         expire(call, method, asyncTimeoutMillis)
