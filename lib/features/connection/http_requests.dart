@@ -39,6 +39,11 @@ extension MitmExchangeSummaryExt on MitmExchangeSummary {
   ];
 }
 
+typedef _HttpMatches = ({
+  List<MitmExchangeSummary> items,
+  List<MitmExchangeSummary> matches,
+});
+
 /// Every connection's requests the Core keeps, followed a pass at a time: the
 /// first pass pages through all of them, each later one through what changed
 /// since the pass before.
@@ -48,6 +53,8 @@ class HttpRequestFeed extends RecordFeed<MitmExchangeSummary> {
   final _byId = SplayTreeMap<int, MitmExchangeSummary>();
   int? _version;
   bool? _capturing;
+  SearchQuery? _search;
+  _HttpMatches? _results;
 
   var _session = 0;
   int? _readingIn;
@@ -62,6 +69,70 @@ class HttpRequestFeed extends RecordFeed<MitmExchangeSummary> {
 
   /// Null until a complete pass, including a pass with no records.
   bool? get capturing => _capturing;
+
+  @override
+  void search(String query) {
+    final next = SearchQuery(query);
+    if (!listEquals(next.terms, _search?.terms)) {
+      _results = null;
+      _search = next.isEmpty ? null : next;
+    }
+    super.search(query);
+  }
+
+  @override
+  List<MitmExchangeSummary> get shown {
+    final query = _search;
+    final current = items;
+    if (query == null) {
+      return current;
+    }
+    if (current.isEmpty) {
+      _results = null;
+      return current;
+    }
+    final previous = _results;
+    if (previous != null && identical(previous.items, current)) {
+      return previous.matches;
+    }
+    final matches = previous == null
+        ? current.whereMatches(query, (item) => item.searchFields).toList()
+        : _updateMatches(query, current, previous);
+    // During a restart the old list stays visible until the first complete pass.
+    if (_version != null) {
+      _results = (items: current, matches: matches);
+    }
+    return matches;
+  }
+
+  List<MitmExchangeSummary> _updateMatches(
+    SearchQuery query,
+    List<MitmExchangeSummary> current,
+    _HttpMatches previous,
+  ) {
+    final (items: oldItems, :matches) = previous;
+    final result = <MitmExchangeSummary>[];
+    var old = 0;
+    var match = 0;
+    for (final item in current) {
+      while (old < oldItems.length && oldItems[old].id < item.id) {
+        old++;
+      }
+      if (old < oldItems.length && identical(oldItems[old], item)) {
+        old++;
+        while (match < matches.length && matches[match].id < item.id) {
+          match++;
+        }
+        if (match < matches.length && identical(matches[match], item)) {
+          result.add(item);
+          match++;
+        }
+      } else if (query.matches(item.searchFields)) {
+        result.add(item);
+      }
+    }
+    return result;
+  }
 
   Future<void> read(MitmQuery query) async {
     final session = _session;
@@ -160,6 +231,7 @@ class HttpRequestFeed extends RecordFeed<MitmExchangeSummary> {
   }
 
   void _forget() {
+    _results = null;
     _byId.clear();
     _version = null;
     _capturing = null;
@@ -173,6 +245,8 @@ class HttpRequestFeed extends RecordFeed<MitmExchangeSummary> {
   @override
   void dispose() {
     _session++;
+    _results = null;
+    _search = null;
     super.dispose();
   }
 }
