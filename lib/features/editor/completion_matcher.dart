@@ -13,8 +13,12 @@ int? completionScore(String candidate, String typed) {
   if (lower.startsWith(lowerTyped)) {
     return 3000 - candidate.length + (candidate.startsWith(typed) ? 100 : 0);
   }
-  for (var i = 1; i < candidate.length; i++) {
-    if (_startsSegment(candidate, i) && lower.startsWith(lowerTyped, i)) {
+  for (
+    var i = lower.indexOf(lowerTyped);
+    i > 0 && i < candidate.length;
+    i = lower.indexOf(lowerTyped, i + 1)
+  ) {
+    if (_startsSegment(candidate, i)) {
       return 2000 - i - candidate.length;
     }
   }
