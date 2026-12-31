@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -21,7 +22,7 @@ class _CountingCancelToken extends CancelToken {
 }
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
   const channel = MethodChannel('$packageName/app');
 
@@ -32,8 +33,150 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
-    App().clearPackageIconCache();
+    App()
+      ..didHaveMemoryPressure()
+      ..clearPackageIconCache();
   });
+
+  String packages(String label, {int updated = 1, bool extra = false}) =>
+      jsonEncode([
+        for (final name in ['org.test', if (extra) 'org.extra'])
+          {
+            'packageName': name,
+            'label': label,
+            'system': false,
+            'internet': true,
+            'lastUpdateTime': updated,
+          },
+      ]);
+
+  void respond(FutureOr<String?> Function() read) {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'getPackages');
+          return read();
+        });
+  }
+
+  test('rechecks Android but reuses an unchanged package list', () async {
+    var calls = 0;
+    respond(() {
+      calls++;
+      return packages('One');
+    });
+
+    final first = await App().getPackages();
+    expect(first.single.label, 'One');
+    expect(await App().getPackages(), same(first));
+    expect(calls, 2);
+    expect(first.clear, throwsUnsupportedError);
+  });
+
+  test('the full response determines reuse, including whitespace', () async {
+    var raw = packages('One');
+    respond(() => raw);
+    final first = await App().getPackages();
+    raw = packages('Two');
+    expect((await App().getPackages()).single.label, 'Two');
+    raw = packages('Two', updated: 2);
+    final updated = await App().getPackages();
+    expect(updated.single.lastUpdateTime, 2);
+    raw = ' $raw';
+    final spaced = await App().getPackages();
+    expect(spaced, updated);
+    expect(spaced, isNot(same(updated)));
+    raw = packages('One');
+    expect(await App().getPackages(), isNot(same(first)));
+  });
+
+  test(
+    'reads changes in visibility, installs, upgrades and removals',
+    () async {
+      var raw = '[]';
+      final app = App();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'requestInstalledAppsPermission') {
+              raw = packages('Visible');
+              return true;
+            }
+            expect(call.method, 'getPackages');
+            return raw;
+          });
+
+      expect(await app.getPackages(), isEmpty);
+      expect(await app.requestInstalledAppsPermission(), isTrue);
+      expect((await app.getPackages()).single.label, 'Visible');
+      raw = packages('Visible', extra: true);
+      expect((await app.getPackages()).last.packageName, 'org.extra');
+      raw = packages('Visible', updated: 2, extra: true);
+      expect((await app.getPackages()).last.lastUpdateTime, 2);
+      raw = packages('Visible', updated: 2);
+      expect((await app.getPackages()).single.packageName, 'org.test');
+      raw = '[]';
+      final empty = await app.getPackages();
+      expect(empty, isEmpty);
+      expect(empty.clear, throwsUnsupportedError);
+    },
+  );
+
+  test('errors and empty replies never stand in for valid packages', () async {
+    final app = App();
+    respond(() => packages('Valid'));
+    final valid = await app.getPackages();
+    respond(() => null);
+    expect(await app.getPackages(), isEmpty);
+    respond(() => '');
+    expect(await app.getPackages(), isEmpty);
+    respond(() => '{');
+    await expectLater(app.getPackages(), throwsFormatException);
+    respond(() => throw PlatformException(code: 'failed'));
+    await expectLater(app.getPackages(), throwsA(isA<PlatformException>()));
+    respond(() => packages('Valid'));
+    expect(await app.getPackages(), same(valid));
+  });
+
+  test('a late response cannot replace the latest successful read', () async {
+    final old = Completer<String>();
+    var calls = 0;
+    respond(() => calls++ == 0 ? old.future : packages('New'));
+    final pending = App().getPackages();
+    final latest = await App().getPackages();
+    old.complete(packages('Old'));
+    expect((await pending).single.label, 'Old');
+    expect(await App().getPackages(), same(latest));
+  });
+
+  test('caps the retained response at 256 Ki UTF-16 code units', () async {
+    const limit = 256 * 1024;
+    var raw = packages('📦').padRight(limit);
+    respond(() => raw);
+    final atLimit = await App().getPackages();
+    expect(await App().getPackages(), same(atLimit));
+    raw += ' ';
+    final above = await App().getPackages();
+    expect(above, atLimit);
+    expect(await App().getPackages(), isNot(same(above)));
+    expect(above.clear, throwsUnsupportedError);
+  });
+
+  test(
+    'memory pressure also prevents pending work from refilling the cache',
+    () async {
+      final app = App();
+      final delayed = Completer<String>();
+      respond(() => packages('Warm'));
+      final warm = await app.getPackages();
+      binding.handleMemoryPressure();
+      expect(await app.getPackages(), isNot(same(warm)));
+      respond(() => delayed.future);
+      final pending = app.getPackages();
+      binding.handleMemoryPressure();
+      delayed.complete(packages('Pending'));
+      final late = await pending;
+      expect(await app.getPackages(), isNot(same(late)));
+    },
+  );
 
   test('requests every package icon from Android only once', () async {
     var iconCallCount = 0;
@@ -223,6 +366,8 @@ void main() {
   test('forwards package change notices from Android', () async {
     var changes = 0;
     final app = App();
+    respond(() => packages('Before'));
+    final before = await app.getPackages();
     app.onPackagesChanged = () => changes++;
     addTearDown(() => app.onPackagesChanged = null);
 
@@ -234,6 +379,7 @@ void main() {
         );
 
     expect(changes, 1);
+    expect(await app.getPackages(), isNot(same(before)));
   });
 
   test('reports the installed apps permission Android answers with', () async {
